@@ -1,0 +1,130 @@
+#
+# Sets up the OMB load client(s)/coordinator. Backend-agnostic -- runs once
+# regardless of how many backends (redpanda_broker, kafka_broker) are
+# deployed, since neither driver/workload file nor the worker binary itself
+# differs by backend.
+#
+# Optional (override with -e):
+#   omb_repo           OMB git repo to build (default: redpanda-data fork)
+#   omb_local_tarball  path to a prebuilt OMB *-bin.tar.gz; if set, shipped
+#                      instead of building from source (faster, optional)
+#   client_heap_gb     JVM heap for benchmark-worker (default: 4; raise this
+#                      for the many-small-topics-job-fleet workload's higher
+#                      topic/connection count)
+#
+
+- name: Set up the OMB load client
+  hosts: client
+  become: true
+  vars:
+    omb_repo: "https://github.com/redpanda-data/openmessaging-benchmark"
+    client_heap_gb: 4
+  tasks:
+    - name: Raise vm.max_map_count for the JVM
+      ansible.posix.sysctl: { name: vm.max_map_count, value: "262144", state: present }
+
+    - name: Install JDK (+ build tools when building OMB from source)
+      apt:
+        name: "{{ ['openjdk-17-jdk'] + (['maven', 'git'] if (omb_local_tarball | default('') | length == 0) else []) }}"
+        state: present
+        update_cache: true
+
+    # Path A: ship a prebuilt tarball (fast, optional)
+    - name: Ship prebuilt OMB tarball
+      when: omb_local_tarball | default('') | length > 0
+      block:
+        - file: { path: /opt/benchmark, state: absent }
+        - unarchive: { src: "{{ omb_local_tarball }}", dest: /opt }
+        - shell: "mv /opt/openmessaging-benchmark-*-SNAPSHOT /opt/benchmark"
+          args: { creates: /opt/benchmark }
+
+    # Path B: build from upstream source (default, fully reproducible)
+    - name: Build OMB from source
+      when: omb_local_tarball | default('') | length == 0
+      block:
+        - git: { repo: "{{ omb_repo }}", dest: /opt/omb-src, version: main, depth: 1 }
+        - name: Maven package (skip license + tests)
+          command: mvn -q clean package -Dlicense.skip=true -DskipTests
+          args: { chdir: /opt/omb-src }
+        - file: { path: /opt/benchmark, state: absent }
+        - shell: "tar xzf /opt/omb-src/package/target/openmessaging-benchmark-*-bin.tar.gz -C /opt"
+        - shell: "mv /opt/openmessaging-benchmark-*-SNAPSHOT /opt/benchmark"
+          args: { creates: /opt/benchmark }
+
+    - name: Install this repo's driver + workload configs
+      copy: { src: "{{ item.src }}", dest: "{{ item.dest }}" }
+      loop:
+        - { src: "../driver/driver-redpanda.yaml", dest: "/opt/benchmark/driver/driver-redpanda.yaml" }
+        - { src: "../driver/driver-kafka-kraft.yaml", dest: "/opt/benchmark/driver/driver-kafka-kraft.yaml" }
+        - { src: "../workloads/many-small-topics-job-fleet.yaml", dest: "/opt/benchmark/workloads/many-small-topics-job-fleet.yaml" }
+        - { src: "../workloads/shared-control-topics.yaml", dest: "/opt/benchmark/workloads/shared-control-topics.yaml" }
+        - { src: "../workloads/steady-aggregate-throughput.yaml", dest: "/opt/benchmark/workloads/steady-aggregate-throughput.yaml" }
+
+    # bin/benchmark-worker hardcodes a -javaagent path at /opt/benchmark/ top
+    # level, but the package only ships the jar + its config nested under
+    # one driver's deploy/monitoring/jmx_exporter/ -- harmless to source from
+    # driver-redpanda's copy regardless of which backend a given run targets,
+    # since the worker's own JVM monitoring is backend-agnostic. Without
+    # this, the worker JVM fails at "agent library failed to init" on start.
+    - name: Copy the JMX exporter jar + config to where benchmark-worker expects them
+      shell: |
+        set -e
+        cp /opt/benchmark/driver-redpanda/deploy/monitoring/jmx_exporter/jmx_prometheus_javaagent-0.13.0.jar /opt/benchmark/
+        cp /opt/benchmark/driver-redpanda/deploy/monitoring/jmx_exporter/metrics.yml /opt/benchmark/
+      args: { executable: /bin/bash }
+
+    - name: Point driver-redpanda.yaml at the Redpanda seed (skip if Redpanda isn't deployed)
+      lineinfile:
+        path: /opt/benchmark/driver/driver-redpanda.yaml
+        regexp: "^  bootstrap.servers="
+        line: "  bootstrap.servers={{ redpanda_seed_private_ip }}:9092"
+      when: redpanda_seed_private_ip | default('') | length > 0
+
+    - name: Point driver-kafka-kraft.yaml at the Kafka seed (skip if Kafka isn't deployed)
+      lineinfile:
+        path: /opt/benchmark/driver/driver-kafka-kraft.yaml
+        regexp: "^  bootstrap.servers="
+        line: "  bootstrap.servers={{ kafka_seed_private_ip }}:9092"
+      when: kafka_seed_private_ip | default('') | length > 0
+
+    - name: Set benchmark-worker JVM heap (workers do the produce/consume work)
+      lineinfile:
+        path: /opt/benchmark/bin/benchmark-worker
+        regexp: "^JVM_MEM="
+        line: "JVM_MEM=\"-Xms{{ client_heap_gb }}G -Xmx{{ client_heap_gb }}G -XX:+UseG1GC\""
+
+    - name: Set coordinator JVM heap (lightweight orchestration)
+      lineinfile:
+        path: /opt/benchmark/bin/benchmark
+        regexp: "^JVM_MEM="
+        line: "JVM_MEM=\"-Xmx4G\""
+
+    - name: Let the SSH user run the benchmark and write results
+      file: { path: /opt/benchmark, state: directory, owner: "{{ ansible_user }}", group: "{{ ansible_user }}", recurse: true }
+
+    - name: Install the benchmark-worker systemd service from this repo
+      copy:
+        src: "../scripts/benchmark-worker.service"
+        dest: /etc/systemd/system/benchmark-worker.service
+
+    - name: Set the service user
+      replace:
+        path: /etc/systemd/system/benchmark-worker.service
+        regexp: "REPLACE_ME"
+        replace: "{{ ansible_user }}"
+
+    - name: Start benchmark-worker on every client
+      systemd: { name: benchmark-worker, state: restarted, enabled: true, daemon_reload: true }
+
+    - name: Wait for the worker HTTP port (dump journal on failure -- JVM cold-start can be slower than 60s on a small instance)
+      block:
+        - wait_for: { port: 8080, host: "{{ private_ip }}", timeout: 120 }
+      rescue:
+        - command: systemctl status benchmark-worker --no-pager
+          register: bw_status
+          ignore_errors: true
+        - command: journalctl -u benchmark-worker --no-pager -n 100
+          register: bw_journal
+        - debug: { var: bw_status.stdout_lines }
+        - debug: { var: bw_journal.stdout_lines }
+        - fail: { msg: "benchmark-worker did not open :8080; see journal above" }

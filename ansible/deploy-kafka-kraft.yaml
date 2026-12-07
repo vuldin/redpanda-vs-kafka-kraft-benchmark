@@ -1,0 +1,184 @@
+#
+# Provisions the Kafka side of the comparison: Kafka in KRaft mode (no
+# ZooKeeper), combined broker+controller role on every node. This is the v1
+# default topology; dedicated controller nodes are the production-recommended
+# KRaft topology but are a documented follow-up, not wired into this
+# playbook (see docs/01-provision-clusters.md).
+#
+# Optional (override with -e):
+#   kafka_version        Kafka release to install (default: "4.0.0" -- Kafka
+#                        4.x made KRaft the only mode, matching this repo's
+#                        premise). Confirm the exact current artifact
+#                        filename on archive.apache.org/dist/kafka/ if you
+#                        bump this.
+#   sasl_enabled         (default: false) provision a SASL/SCRAM admin user
+#                        at KRaft bootstrap time; see driver/driver-kafka-kraft.yaml
+#   sasl_admin_password  (default: admin-secret)
+#
+
+- name: Base packages
+  hosts: kafka_broker
+  become: true
+  gather_facts: true
+  vars:
+    kafka_version: "4.0.0"
+  tasks:
+    - name: Install common packages
+      apt:
+        name: [mdadm, xfsprogs, curl, chrony, vim, sysstat, openjdk-17-jdk]
+        state: present
+        update_cache: true
+    - name: Enable chrony (clean latency measurements)
+      service: { name: chrony, state: started, enabled: true }
+    - name: Create the kafka system user
+      user: { name: kafka, system: true, shell: /usr/sbin/nologin, create_home: false }
+
+- name: Prepare NVMe storage on Kafka brokers
+  hosts: kafka_broker
+  become: true
+  tasks:
+    - name: Discover instance-store NVMe devices (no partitions = not the root EBS volume)
+      set_fact:
+        nvme_devices: >-
+          {{ ansible_devices
+             | dict2items
+             | selectattr('key', 'match', '^nvme')
+             | selectattr('value.partitions', 'eq', {})
+             | map(attribute='key')
+             | map('regex_replace', '^(.*)$', '/dev/\1')
+             | list }}
+    - name: Fail if no instance-store NVMe found
+      fail: { msg: "No unpartitioned NVMe device found; this instance type may not have local NVMe." }
+      when: nvme_devices | length == 0
+
+    - name: Create RAID0 across NVMe devices (only when more than one)
+      command: "mdadm --create --verbose /dev/md0 --level=0 --raid-devices={{ nvme_devices | length }} {{ nvme_devices | join(' ') }} --run"
+      args: { creates: /dev/md0 }
+      when: nvme_devices | length > 1
+
+    - name: Select data device
+      set_fact:
+        data_device: "{{ '/dev/md0' if (nvme_devices | length > 1) else nvme_devices[0] }}"
+
+    - name: Unmount the data device if the AMI auto-mounted it at boot
+      shell: |
+        set -e
+        mp=$(findmnt -n -o TARGET --source {{ data_device }} 2>/dev/null || true)
+        if [ -n "$mp" ]; then
+          umount "$mp"
+        fi
+      args: { executable: /bin/bash }
+
+    - name: Make XFS filesystem
+      filesystem: { fstype: xfs, dev: "{{ data_device }}", force: true }
+
+    - name: Mount data device at /var/lib/kafka/data
+      mount:
+        path: /var/lib/kafka/data
+        src: "{{ data_device }}"
+        fstype: xfs
+        opts: noatime,nodiscard
+        state: mounted
+
+    - name: Own the data dir
+      file: { path: /var/lib/kafka/data, state: directory, owner: kafka, group: kafka, mode: "0755", recurse: true }
+
+- name: Install Kafka
+  hosts: kafka_broker
+  become: true
+  vars:
+    kafka_version: "4.0.0"
+    kafka_scala_suffix: "2.13"
+  tasks:
+    - name: Download and extract the Kafka release tarball
+      unarchive:
+        src: "https://archive.apache.org/dist/kafka/{{ kafka_version }}/kafka_{{ kafka_scala_suffix }}-{{ kafka_version }}.tgz"
+        remote_src: true
+        dest: /opt
+        creates: "/opt/kafka_{{ kafka_scala_suffix }}-{{ kafka_version }}"
+
+    - name: Symlink /opt/kafka -> the versioned install dir
+      file:
+        src: "/opt/kafka_{{ kafka_scala_suffix }}-{{ kafka_version }}"
+        dest: /opt/kafka
+        state: link
+
+    - name: Own /opt/kafka (follow symlink)
+      file: { path: "/opt/kafka_{{ kafka_scala_suffix }}-{{ kafka_version }}", owner: kafka, group: kafka, recurse: true }
+
+    - name: Raise the open-file-descriptor limit for the kafka user
+      pam_limits: { domain: kafka, limit_type: "-", limit_item: nofile, value: "300000" }
+
+- name: Bootstrap KRaft and start Kafka
+  hosts: kafka_broker
+  become: true
+  vars:
+    sasl_enabled: false
+    sasl_admin_password: admin-secret
+  tasks:
+    - name: Generate the KRaft cluster UUID (first broker only)
+      command: /opt/kafka/bin/kafka-storage.sh random-uuid
+      register: cluster_uuid
+      run_once: true
+      delegate_to: "{{ groups['kafka_broker'][0] }}"
+
+    - name: Render server.properties
+      template:
+        src: templates/server.properties.j2
+        dest: /opt/kafka/config/server.properties
+        owner: kafka
+        group: kafka
+
+    # SCRAM credentials can't be set inline in the broker's JAAS config (that
+    # syntax is client-side only -- SCRAM credentials are salted/hashed and
+    # must live in the metadata store). --add-scram at format time is how a
+    # fresh KRaft cluster gets its first SASL user without a chicken-and-egg
+    # "need a broker up to call kafka-configs.sh --bootstrap-server" problem.
+    - name: Format storage for KRaft (idempotent across re-runs)
+      command: >
+        /opt/kafka/bin/kafka-storage.sh format
+        -t {{ hostvars[groups['kafka_broker'][0]].cluster_uuid.stdout }}
+        -c /opt/kafka/config/server.properties
+        {{ ('--add-scram SCRAM-SHA-256=[name=admin,password=' + sasl_admin_password + ']') if sasl_enabled | bool else '' }}
+      become_user: kafka
+      register: format_result
+      failed_when: format_result.rc != 0 and 'already formatted' not in format_result.stderr
+
+    - name: Install the systemd unit
+      template:
+        src: templates/kafka.service.j2
+        dest: /etc/systemd/system/kafka.service
+
+    - name: Start Kafka (dump the journal if it fails to come up)
+      block:
+        - systemd: { name: kafka, state: restarted, enabled: true, daemon_reload: true }
+        - name: Wait for the Kafka API
+          wait_for: { host: "{{ private_ip }}", port: 9092, timeout: 180 }
+      rescue:
+        - command: journalctl -u kafka --no-pager -n 120
+          register: kafka_journal
+        - debug: { var: kafka_journal.stdout_lines }
+        - fail: { msg: "kafka failed to start; see journal above" }
+
+    # No ZooKeeper to wait on instead -- the quorum itself is the thing to
+    # verify came up healthy under KRaft.
+    - name: Wait for a healthy KRaft quorum (run once, from the seed)
+      shell: |
+        want={{ groups['kafka_broker'] | length }}
+        for i in $(seq 1 45); do
+          out=$(/opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server {{ private_ip }}:9092 describe --status 2>/dev/null || true)
+          voters=$(echo "$out" | awk -F': ' '/CurrentVoters/{print $2}' | grep -o '"id":[0-9]*' | wc -l)
+          leader=$(echo "$out" | awk -F': ' '/LeaderId/{print $2}')
+          if [ -n "$leader" ] && [ "${voters:-0}" -ge "$want" ]; then
+            echo "quorum healthy: leader=$leader voters=$voters/$want"
+            exit 0
+          fi
+          sleep 4
+        done
+        echo "quorum not healthy after retries: $out"; exit 1
+      args: { executable: /bin/bash }
+      run_once: true
+      delegate_to: "{{ groups['kafka_broker'][0] }}"
+      register: quorum_check
+    - debug: { var: quorum_check.stdout_lines }
+      run_once: true

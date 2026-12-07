@@ -1,0 +1,16 @@
+[Unit]
+Description=Kafka (KRaft)
+After=network.target
+
+[Service]
+User=kafka
+ExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/server.properties
+Environment="KAFKA_HEAP_OPTS=-Xms8g -Xmx8g"
+Environment="KAFKA_JVM_PERFORMANCE_OPTS=-server -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -XX:InitiatingHeapOccupancyPercent=35 -XX:+ExplicitGCInvokesConcurrent -Djava.awt.headless=true"
+WorkingDirectory=/opt/kafka
+RestartSec=1s
+Restart=on-failure
+LimitNOFILE=300000
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,148 @@
+#
+# Provisions the Redpanda side of the comparison: NVMe -> XFS, install,
+# bootstrap a redpanda_broker_count-node cluster.
+#
+# Optional (override with -e):
+#   redpanda_version   apt version to pin, e.g. "26.1.6-..." (default: latest stable)
+#   sasl_enabled        (default: false) create a SASL/SCRAM admin user matching
+#                       the Kafka side's; see driver/driver-redpanda.yaml
+#   sasl_admin_password (default: admin-secret)
+#
+
+- name: Base packages
+  hosts: redpanda_broker
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Install common packages
+      apt:
+        name: [mdadm, xfsprogs, curl, chrony, vim, sysstat]
+        state: present
+        update_cache: true
+    - name: Enable chrony (clean latency measurements)
+      service: { name: chrony, state: started, enabled: true }
+
+- name: Prepare NVMe storage on Redpanda brokers
+  hosts: redpanda_broker
+  become: true
+  tasks:
+    - name: Discover instance-store NVMe devices (no partitions = not the root EBS volume)
+      set_fact:
+        nvme_devices: >-
+          {{ ansible_devices
+             | dict2items
+             | selectattr('key', 'match', '^nvme')
+             | selectattr('value.partitions', 'eq', {})
+             | map(attribute='key')
+             | map('regex_replace', '^(.*)$', '/dev/\1')
+             | list }}
+    - name: Fail if no instance-store NVMe found
+      fail: { msg: "No unpartitioned NVMe device found; this instance type may not have local NVMe." }
+      when: nvme_devices | length == 0
+
+    - name: Create RAID0 across NVMe devices (only when more than one)
+      command: "mdadm --create --verbose /dev/md0 --level=0 --raid-devices={{ nvme_devices | length }} {{ nvme_devices | join(' ') }} --run"
+      args: { creates: /dev/md0 }
+      when: nvme_devices | length > 1
+
+    - name: Select data device
+      set_fact:
+        data_device: "{{ '/dev/md0' if (nvme_devices | length > 1) else nvme_devices[0] }}"
+
+    # Some Ubuntu AMIs auto-mount the instance-store NVMe at boot, which makes
+    # mkfs.xfs refuse with "contains a mounted filesystem".
+    - name: Unmount the data device if the AMI auto-mounted it at boot
+      shell: |
+        set -e
+        mp=$(findmnt -n -o TARGET --source {{ data_device }} 2>/dev/null || true)
+        if [ -n "$mp" ]; then
+          umount "$mp"
+        fi
+      args: { executable: /bin/bash }
+
+    - name: Make XFS filesystem
+      filesystem: { fstype: xfs, dev: "{{ data_device }}", force: true }
+
+    - name: Mount data device at /var/lib/redpanda
+      mount:
+        path: /var/lib/redpanda
+        src: "{{ data_device }}"
+        fstype: xfs
+        opts: noatime,nodiscard
+        state: mounted
+
+- name: Install and configure Redpanda
+  hosts: redpanda_broker
+  become: true
+  tasks:
+    - name: Add the public Redpanda apt repository
+      shell: |
+        curl -1sLf 'https://linux.pkg.redpanda.com/setup-redpanda.deb.sh' | sudo -E bash
+      args: { creates: /etc/apt/sources.list.d/redpanda.list }
+
+    - name: Install Redpanda
+      apt:
+        name: "redpanda{{ ('=' + redpanda_version) if (redpanda_version | default('') | length > 0) else '' }}"
+        state: present
+        update_cache: true
+
+    - name: Ensure data directory exists and is owned by redpanda
+      file: { path: /var/lib/redpanda/data, state: directory, owner: redpanda, group: redpanda, mode: "0755" }
+
+    - name: Bootstrap cluster config (broker 0 is the seed; others join it)
+      shell: |
+        if [ "{{ id }}" = "0" ]; then
+          rpk redpanda config bootstrap --id 0 --self {{ private_ip }}
+        else
+          rpk redpanda config bootstrap --id {{ id }} --self {{ private_ip }} --ips {{ redpanda_seed_private_ip }}
+        fi
+        rpk redpanda config set redpanda.advertised_kafka_api '[{address: {{ private_ip }}, port: 9092}]'
+      args: { executable: /bin/bash }
+
+    - name: Production mode (runs the standard tuners)
+      command: rpk redpanda mode production
+
+    - name: Fix /etc/redpanda ownership so the service can read its config
+      file: { path: /etc/redpanda, owner: redpanda, group: redpanda, recurse: true }
+
+    - name: Start Redpanda (dump the journal if it fails to come up)
+      block:
+        - systemd: { name: redpanda-tuner, state: restarted, enabled: true }
+        - systemd: { name: redpanda, state: restarted, enabled: true }
+        - name: Wait for the Kafka API
+          wait_for: { host: "{{ private_ip }}", port: 9092, timeout: 120 }
+      rescue:
+        - command: journalctl -u redpanda --no-pager -n 120
+          register: rp_journal
+        - debug: { var: rp_journal.stdout_lines }
+        - fail: { msg: "redpanda failed to start; see journal above" }
+
+    - name: Wait for all brokers to join the cluster (run once, from the seed)
+      shell: |
+        want={{ groups['redpanda_broker'] | length }}
+        for i in $(seq 1 45); do
+          n=$(rpk redpanda admin brokers list --hosts {{ private_ip }}:9644 2>/dev/null | grep -cE '^[0-9]')
+          if [ "${n:-0}" -ge "$want" ]; then echo "all $n/$want brokers joined"; exit 0; fi
+          sleep 4
+        done
+        echo "only ${n:-0}/$want brokers joined"; exit 1
+      args: { executable: /bin/bash }
+      run_once: true
+      delegate_to: "{{ groups['redpanda_broker'][0] }}"
+      register: cluster_join
+    - debug: { var: cluster_join.stdout_lines }
+      run_once: true
+
+    # Matches the Kafka side's auth model when sasl_enabled; see
+    # driver/driver-redpanda.yaml and ansible/deploy-kafka-kraft.yaml.
+    - name: Create SASL/SCRAM admin user (run once, from the seed)
+      command: >
+        rpk security user create admin
+        --new-password {{ sasl_admin_password | default('admin-secret') }}
+        --mechanism SCRAM-SHA-256
+        --api-urls {{ private_ip }}:9644
+      run_once: true
+      delegate_to: "{{ groups['redpanda_broker'][0] }}"
+      register: sasl_create
+      failed_when: sasl_create.rc != 0 and 'already exists' not in sasl_create.stderr
+      when: sasl_enabled | default(false) | bool
