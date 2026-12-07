@@ -1,0 +1,20 @@
+name: License Policy
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  require-license:
+    name: Require License
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require License
+        uses: redpanda-examples/org-policies/require-license@c038627645ecbf2158055967effc0b80206a4a98 # v1.0.0

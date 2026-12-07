@@ -1,0 +1,30 @@
+# Terraform
+# .terraform.lock.hcl is intentionally NOT ignored -- commit it, per
+# Terraform's own guidance, so provider version selection is reproducible.
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/*.tfvars.example
+terraform/hosts.ini
+crash.log
+
+# Ansible
+ansible/*.retry
+ansible/roles/
+
+# Benchmark run artifacts
+results/*.json
+results/*.log
+!results/.gitkeep
+
+# SSH / credentials
+*.pem
+*.pub
+ssh_key*
+*.env
+!*.env.example
+
+# OS / editor noise
+.DS_Store
+*.swp
