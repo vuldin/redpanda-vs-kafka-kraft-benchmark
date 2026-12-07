@@ -1,0 +1,26 @@
+name: Shared control-plane topics (optional overlay)
+
+# Run as a SEPARATE bin/benchmark invocation against the same cluster, while
+# or after many-small-topics-job-fleet.yaml runs, to layer the source
+# shape's small cohort of shared/stable topics back in - see
+# docs/06-known-limitations.md for why this can't be one workload file.
+# Skip entirely if you only care about the dominant one-partition tail.
+
+topics: 46
+partitionsPerTopic: 10
+
+messageSize: 600
+useRandomizedPayloads: true
+randomBytesRatio: 0.5
+randomizedPayloadPoolSize: 1000
+
+producersPerTopic: 2
+subscriptionsPerTopic: 2
+consumerPerSubscription: 2
+
+producerRate: 200
+
+consumerBacklogSizeGB: 0
+
+warmupDurationMinutes: 5
+testDurationMinutes: 30

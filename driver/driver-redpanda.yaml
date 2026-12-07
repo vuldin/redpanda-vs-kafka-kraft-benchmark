@@ -1,0 +1,50 @@
+name: redpanda-job-fleet-driver
+
+# OMB driver-redpanda client config for comparing Redpanda against KRaft-mode
+# Kafka. bootstrap.servers is filled in by the Ansible deploy (or by hand,
+# see docs/01-provision-clusters.md). Kept field-for-field identical to
+# driver-kafka-kraft.yaml wherever both systems support the same key, so any
+# difference in results traces to the systems under test, not to two
+# differently-tuned clients.
+
+driverClass: io.openmessaging.benchmark.driver.redpanda.RedpandaBenchmarkDriver
+
+replicationFactor: 3
+reset: true
+
+topicConfig: |
+  min.insync.replicas=2
+  # The source workload shape this repo generalizes used 7-day total
+  # retention with a short local hot tier under Tiered Storage. Tiered
+  # Storage is out of scope for this repo (see a separate existing project
+  # for that), so this is a flat 7-day retention with no tiering.
+  retention.ms=604800000
+
+commonConfig: |
+  bootstrap.servers=REPLACE_ME:9092
+  # The source workload shape authenticates via SASL/SCRAM+TLS. Disabled by
+  # default so the smoke test needs no cert/credential setup; uncomment to
+  # match it (see ansible/deploy-redpanda.yaml's sasl_enabled var).
+  # security.protocol=SASL_SSL
+  # sasl.mechanism=SCRAM-SHA-256
+  # sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="REPLACE_ME" password="REPLACE_ME";
+  #
+  # Raised from the 30s client default: the many-small-topics workload
+  # issues one AdminClient.createTopics() round trip PER topic (OMB has no
+  # batch-create path), and each is a real round trip to the controller -
+  # see docs/06-known-limitations.md.
+  request.timeout.ms=120000
+  default.api.timeout.ms=120000
+
+producerConfig: |
+  acks=all
+  linger.ms=100
+  batch.size=16384
+  compression.type=none
+
+consumerConfig: |
+  group.id=benchGroup
+  auto.offset.reset=latest
+  enable.auto.commit=false
+  auto.commit.interval.ms=0
+  max.partition.fetch.bytes=1048576

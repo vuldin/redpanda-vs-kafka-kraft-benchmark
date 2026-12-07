@@ -1,0 +1,58 @@
+name: Many-small-topics job-fleet workload
+
+# Generic model of "a fleet of many short-lived worker processes, each
+# producing to and consuming from its own small topic" - a pattern common to
+# batch job schedulers, CI systems, and IoT/telemetry fleets generally. This
+# is NOT modeled on any specific company; every number below is a rounded,
+# generalized shape.
+#
+# Models: a huge topic count (tens of thousands in the source shape), the
+# overwhelming majority with exactly 1 partition each; small messages/batches
+# (several hundred bytes, not OMB's usual 1-4KB+ defaults); RF=3 (set in
+# driver/*.yaml).
+#
+# Does NOT model (see docs/06-known-limitations.md):
+#   - The source shape also has a small cohort of shared/stable topics with a
+#     higher fixed partition count. OMB has exactly one topics/
+#     partitionsPerTopic pair per workload file, so it can't express that
+#     bimodal mix in one run - this file models only the dominant
+#     one-partition-per-topic tail. Run workloads/shared-control-topics.yaml
+#     as a separate, concurrent invocation to layer that cohort back in.
+#   - The source shape's connection model: a very large number of mostly-idle
+#     connections with a heavy-tailed fan-out (a few "hub" clients holding
+#     most of them). OMB opens persistent connections per producer/consumer
+#     for the whole run - no connection churn, no idle timeout, no way to
+#     concentrate connections onto a few hub processes. This workload's
+#     actual connection count is far smaller and far flatter than the shape
+#     it's generalized from; don't read "many topics" here as "many idle
+#     connections" without that caveat.
+#
+# Topic creation at this count is itself part of what you're timing - see
+# docs/06-known-limitations.md for why it's slower than you might expect,
+# especially under KRaft. Scale `topics` up once this runs cleanly (docs/03).
+
+topics: 5000
+partitionsPerTopic: 1
+
+messageSize: 600
+useRandomizedPayloads: true
+randomBytesRatio: 0.5
+randomizedPayloadPoolSize: 1000
+
+producersPerTopic: 1
+subscriptionsPerTopic: 1
+consumerPerSubscription: 1
+
+# Per-topic, not aggregate: 5000 topics * 10 msg/s * 600B ~= 30 MB/s
+# aggregate - a similar ballpark to the "tens of MB/s" the source shape
+# showed alongside a much larger connection count. If you scale `topics` up
+# or down, decide deliberately whether to hold this fixed (aggregate
+# throughput scales with topic count) or scale it inversely (aggregate
+# throughput held constant) - both are valid reads of "many small topics",
+# pick based on what you're trying to show.
+producerRate: 10
+
+consumerBacklogSizeGB: 0
+
+warmupDurationMinutes: 5
+testDurationMinutes: 30

@@ -1,0 +1,29 @@
+name: Steady aggregate throughput (sanity check)
+
+# Conventional workload, NOT a model of the job-fleet shape - its only job
+# is to produce numbers comparable to typical published OMB results, as a
+# sanity check that isn't dominated by topic/connection-count overhead. Run
+# alongside many-small-topics-job-fleet.yaml, not instead of it: on its own,
+# that workload is deliberately dominated by topic-count overhead and
+# produces numbers that aren't comparable to any typical published
+# Redpanda-vs-Kafka OMB result, which makes it hard to sanity-check whether
+# either cluster is even healthy without this one alongside it.
+
+topics: 1
+partitionsPerTopic: 12
+
+messageSize: 1024
+useRandomizedPayloads: true
+randomBytesRatio: 0.5
+randomizedPayloadPoolSize: 1000
+
+producersPerTopic: 4
+subscriptionsPerTopic: 2
+consumerPerSubscription: 4
+
+producerRate: 100000
+
+consumerBacklogSizeGB: 0
+
+warmupDurationMinutes: 5
+testDurationMinutes: 15
