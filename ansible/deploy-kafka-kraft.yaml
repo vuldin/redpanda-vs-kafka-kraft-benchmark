@@ -60,17 +60,28 @@
       set_fact:
         data_device: "{{ '/dev/md0' if (nvme_devices | length > 1) else nvme_devices[0] }}"
 
-    - name: Unmount the data device if the AMI auto-mounted it at boot
+    # Idempotency matters here: on a second run against an already-deployed
+    # broker, the device is legitimately mounted at /var/lib/kafka/data
+    # with Kafka actively using it -- unmounting unconditionally fails with
+    # "target is busy" (found re-running this playbook against a live
+    # cluster). Only unmount when it's mounted somewhere OTHER than where
+    # we want it (the AMI-auto-mount case this task actually exists for).
+    - name: Unmount the data device if the AMI auto-mounted it somewhere other than /var/lib/kafka/data
       shell: |
         set -e
         mp=$(findmnt -n -o TARGET --source {{ data_device }} 2>/dev/null || true)
-        if [ -n "$mp" ]; then
+        if [ -n "$mp" ] && [ "$mp" != "/var/lib/kafka/data" ]; then
           umount "$mp"
         fi
       args: { executable: /bin/bash }
 
+    # No force: true -- the filesystem module is already idempotent (skips
+    # creation when the right fstype is already there), and force:true
+    # unconditionally re-formats even a mounted, in-use device, which fails
+    # outright ("contains a mounted filesystem") on a second run against an
+    # already-deployed broker. Found running this against a live cluster.
     - name: Make XFS filesystem
-      filesystem: { fstype: xfs, dev: "{{ data_device }}", force: true }
+      filesystem: { fstype: xfs, dev: "{{ data_device }}" }
 
     - name: Mount data device at /var/lib/kafka/data
       mount:
@@ -116,8 +127,33 @@
     sasl_enabled: false
     sasl_admin_password: admin-secret
   tasks:
-    - name: Generate the KRaft cluster UUID (first broker only)
-      command: /opt/kafka/bin/kafka-storage.sh random-uuid
+    # The authoritative source of truth is whatever's already ON DISK in
+    # meta.properties, not a cache file: an earlier run (before this cache
+    # existed) already formatted all three brokers with a real cluster.id,
+    # but a cache file written *after* that point by an `if [ ! -f ... ]`
+    # guard had no way to know that and generated its own fresh, different
+    # id -- which it then kept reusing consistently, just consistently
+    # wrong. That produced the same "Invalid cluster.id... Expected X, but
+    # read Y" failure on every subsequent run even though the cluster was
+    # already healthy. Found running this against a live cluster. Checking
+    # every broker's meta.properties here (any one that's already formatted
+    # tells us the real id) makes this self-healing regardless of what a
+    # previous run's cache file says.
+    - name: Check each broker for an already-formatted cluster.id on disk
+      shell: grep -oP '(?<=^cluster.id=).*' /var/lib/kafka/data/meta.properties 2>/dev/null || true
+      register: on_disk_cluster_id
+      changed_when: false
+
+    - name: Generate or reuse the KRaft cluster UUID, cached on the first broker (idempotent across re-runs)
+      shell: |
+        set -e
+        echo {{ (existing | first | default('')) | quote }} > /opt/kafka/.cluster-id
+        if [ ! -s /opt/kafka/.cluster-id ]; then
+          /opt/kafka/bin/kafka-storage.sh random-uuid > /opt/kafka/.cluster-id
+        fi
+        cat /opt/kafka/.cluster-id
+      vars:
+        existing: "{{ groups['kafka_broker'] | map('extract', hostvars, 'on_disk_cluster_id') | map(attribute='stdout') | select('truthy') | list }}"
       register: cluster_uuid
       run_once: true
       delegate_to: "{{ groups['kafka_broker'][0] }}"
@@ -167,8 +203,13 @@
         want={{ groups['kafka_broker'] | length }}
         for i in $(seq 1 45); do
           out=$(/opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server {{ private_ip }}:9092 describe --status 2>/dev/null || true)
-          voters=$(echo "$out" | awk -F': ' '/CurrentVoters/{print $2}' | grep -o '"id":[0-9]*' | wc -l)
-          leader=$(echo "$out" | awk -F': ' '/LeaderId/{print $2}')
+          # Count "id" entries on the CurrentVoters line directly rather than
+          # trying to isolate it with awk -F': ' first: that separator
+          # matches every ": " in the line (one per JSON-ish field, not just
+          # after "CurrentVoters:"), so splitting on it silently truncates
+          # the value at the next field instead of returning it whole.
+          voters=$(echo "$out" | grep "CurrentVoters" | grep -oE '"id":[[:space:]]*[0-9]+' | wc -l)
+          leader=$(echo "$out" | awk -F': ' '/LeaderId/{print $2}' | tr -d '[:space:]')
           if [ -n "$leader" ] && [ "${voters:-0}" -ge "$want" ]; then
             echo "quorum healthy: leader=$leader voters=$voters/$want"
             exit 0

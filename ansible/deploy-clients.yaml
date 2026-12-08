@@ -51,6 +51,14 @@
         - shell: "mv /opt/openmessaging-benchmark-*-SNAPSHOT /opt/benchmark"
           args: { creates: /opt/benchmark }
 
+    # The OMB distribution ships a top-level workloads/ dir but no top-level
+    # driver/ dir (driver configs normally live nested under driver-kafka/,
+    # driver-redpanda/, etc) -- copy failed with "Destination directory
+    # /opt/benchmark/driver does not exist" without this. Found running this
+    # against a live client.
+    - name: Create /opt/benchmark/driver for this repo's driver configs
+      file: { path: /opt/benchmark/driver, state: directory }
+
     - name: Install this repo's driver + workload configs
       copy: { src: "{{ item.src }}", dest: "{{ item.dest }}" }
       loop:

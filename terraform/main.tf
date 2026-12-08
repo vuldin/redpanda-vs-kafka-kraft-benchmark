@@ -34,9 +34,20 @@ resource "aws_route" "internet" {
   gateway_id             = aws_internet_gateway.igw.id
 }
 
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+locals {
+  # var.azs empty (default) -> auto-select 3 available AZs in var.region, so
+  # this module works in any region without also having to override azs by
+  # hand to match.
+  azs = length(var.azs) > 0 ? var.azs : slice(data.aws_availability_zones.available.names, 0, 3)
+}
+
 # One subnet per AZ so both backends' brokers/clients spread across AZs.
 resource "aws_subnet" "bench" {
-  for_each                = { for idx, az in var.azs : az => idx }
+  for_each                = { for idx, az in local.azs : az => idx }
   vpc_id                  = aws_vpc.bench.id
   cidr_block              = "10.0.${each.value}.0/24"
   map_public_ip_on_launch = true
@@ -45,7 +56,7 @@ resource "aws_subnet" "bench" {
 }
 
 locals {
-  subnet_ids = [for az in var.azs : aws_subnet.bench[az].id]
+  subnet_ids = [for az in local.azs : aws_subnet.bench[az].id]
 }
 
 data "http" "myip" {
@@ -112,7 +123,7 @@ resource "aws_instance" "redpanda_broker" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = var.broker_instance_type
   key_name               = aws_key_pair.auth.id
-  subnet_id              = local.subnet_ids[count.index % length(var.azs)]
+  subnet_id              = local.subnet_ids[count.index % length(local.subnet_ids)]
   vpc_security_group_ids = [aws_security_group.bench.id]
   monitoring             = true
   root_block_device { volume_size = 50 }
@@ -124,7 +135,7 @@ resource "aws_instance" "kafka_broker" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = var.kafka_broker_instance_type != "" ? var.kafka_broker_instance_type : var.broker_instance_type
   key_name               = aws_key_pair.auth.id
-  subnet_id              = local.subnet_ids[count.index % length(var.azs)]
+  subnet_id              = local.subnet_ids[count.index % length(local.subnet_ids)]
   vpc_security_group_ids = [aws_security_group.bench.id]
   monitoring             = true
   root_block_device { volume_size = 50 }
@@ -136,7 +147,7 @@ resource "aws_instance" "client" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = var.client_instance_type
   key_name               = aws_key_pair.auth.id
-  subnet_id              = local.subnet_ids[count.index % length(var.azs)]
+  subnet_id              = local.subnet_ids[count.index % length(local.subnet_ids)]
   vpc_security_group_ids = [aws_security_group.bench.id]
   monitoring             = true
   root_block_device { volume_size = 50 }

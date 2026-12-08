@@ -5,8 +5,8 @@ variable "region" {
 
 variable "azs" {
   type        = list(string)
-  default     = ["us-east-1a", "us-east-1b", "us-east-1c"]
-  description = "AZs to spread brokers/clients across (round-robin)."
+  default     = []
+  description = "AZs to spread brokers/clients across (round-robin). Empty (default) auto-selects 3 available AZs in var.region -- set this explicitly only to pin specific AZs."
 }
 
 variable "public_key_path" {

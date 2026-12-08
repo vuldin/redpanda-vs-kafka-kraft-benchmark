@@ -51,17 +51,26 @@
 
     # Some Ubuntu AMIs auto-mount the instance-store NVMe at boot, which makes
     # mkfs.xfs refuse with "contains a mounted filesystem".
-    - name: Unmount the data device if the AMI auto-mounted it at boot
+    #
+    # Idempotency matters here too: on a second run against an
+    # already-deployed broker, the device is legitimately mounted at
+    # /var/lib/redpanda with Redpanda actively using it -- unmounting
+    # unconditionally fails with "target is busy" (found running the
+    # equivalent task in deploy-kafka-kraft.yaml against a live cluster).
+    # Only unmount when it's mounted somewhere OTHER than where we want it.
+    - name: Unmount the data device if the AMI auto-mounted it somewhere other than /var/lib/redpanda
       shell: |
         set -e
         mp=$(findmnt -n -o TARGET --source {{ data_device }} 2>/dev/null || true)
-        if [ -n "$mp" ]; then
+        if [ -n "$mp" ] && [ "$mp" != "/var/lib/redpanda" ]; then
           umount "$mp"
         fi
       args: { executable: /bin/bash }
 
+    # No force: true -- see the matching note in deploy-kafka-kraft.yaml;
+    # same idempotency gap, same fix.
     - name: Make XFS filesystem
-      filesystem: { fstype: xfs, dev: "{{ data_device }}", force: true }
+      filesystem: { fstype: xfs, dev: "{{ data_device }}" }
 
     - name: Mount data device at /var/lib/redpanda
       mount:
@@ -121,7 +130,14 @@
       shell: |
         want={{ groups['redpanda_broker'] | length }}
         for i in $(seq 1 45); do
-          n=$(rpk redpanda admin brokers list --hosts {{ private_ip }}:9644 2>/dev/null | grep -cE '^[0-9]')
+          # `rpk ... --hosts <ip>:9644` (as opposed to localhost:9644) also
+          # prints a second "DISK SPACE" table whose NODE-ID column also
+          # starts with a digit -- counting '^[0-9]' over the whole output
+          # double-counts across both tables (found running this against a
+          # live cluster: reported "4/3" with only 3 real brokers). Scope
+          # the count to just the BROKERS table: the window between the
+          # "ID ..." header line and the next blank line.
+          n=$(rpk redpanda admin brokers list --hosts {{ private_ip }}:9644 2>/dev/null | awk '/^ID /{f=1; next} /^$/{f=0} f' | grep -cE '^[0-9]')
           if [ "${n:-0}" -ge "$want" ]; then echo "all $n/$want brokers joined"; exit 0; fi
           sleep 4
         done
