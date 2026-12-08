@@ -19,6 +19,34 @@ This is not a claim that one system is always faster than the other - see
 `docs/06-known-limitations.md` for what this harness does and doesn't
 actually model, read before trusting any number it produces.
 
+## Example results
+
+From a single run on AWS (3-broker clusters, `i4i.xlarge`; 2 OMB clients,
+`c5n.xlarge`; see `terraform/variables.tf` for the full default sizing).
+**Single run, not a statistically validated difference** - see
+`docs/05-compare-results.md` before reading anything into the deltas, and
+`docs/06-known-limitations.md` for why `many-small-topics-job-fleet.yaml`
+runs at 300 topics here, not the tens of thousands its source shape
+generalizes.
+
+```
+=== many-small-topics-job-fleet (300 topics) ===
+backend         publish MB/s  consume MB/s  pub p99 ms  pub p999 ms  e2e p99 ms  backlog max
+redpanda               0.006         0.006       105.0        106.6       105.4           47
+kafka-kraft            0.006         0.006       103.0        103.4       103.1          186
+
+=== steady-aggregate-throughput ===
+backend         publish MB/s  consume MB/s  pub p99 ms  pub p999 ms  e2e p99 ms  backlog max
+redpanda             102.446       204.891         8.5         12.5         8.9          179
+kafka-kraft          102.423       204.845        13.6         23.3        14.2        1,639
+```
+
+Topic *creation* time (part of what `many-small-topics-job-fleet.yaml`
+measures, see `docs/03`) differed sharply: Redpanda took 175s to create
+300 topics, Kafka-KRaft took 8.5s. `publishFailed`/`consumeFailed` were 0
+for every run. No tuning beyond what's in `driver/*.yaml` and
+`terraform/variables.tf`'s defaults was applied to either backend.
+
 ## Prerequisites
 
 - An AWS account and credentials in your shell environment (or another
