@@ -20,10 +20,12 @@ commonConfig: |
   # sasl.mechanism=SCRAM-SHA-256
   # sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="REPLACE_ME" password="REPLACE_ME";
   #
-  # Same rationale as driver-redpanda.yaml: one AdminClient.createTopics()
-  # round trip per topic against the KRaft controller quorum.
-  request.timeout.ms=120000
-  default.api.timeout.ms=120000
+  # Same rationale and 250s/300s ceiling as driver-redpanda.yaml: one
+  # AdminClient.createTopics() round trip per topic against the KRaft
+  # controller quorum, bounded by OMB's hardcoded, non-configurable 300s
+  # coordinator-to-worker HTTP timeout (see docs/06-known-limitations.md).
+  request.timeout.ms=250000
+  default.api.timeout.ms=250000
 
 producerConfig: |
   acks=all

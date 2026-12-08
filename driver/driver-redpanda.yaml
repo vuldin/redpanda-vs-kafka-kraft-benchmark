@@ -32,9 +32,16 @@ commonConfig: |
   # Raised from the 30s client default: the many-small-topics workload
   # issues one AdminClient.createTopics() round trip PER topic (OMB has no
   # batch-create path), and each is a real round trip to the controller -
-  # see docs/06-known-limitations.md.
-  request.timeout.ms=120000
-  default.api.timeout.ms=120000
+  # see docs/06-known-limitations.md. 250s, not higher: OMB's
+  # coordinator-to-worker HTTP client hardcodes a 300s timeout on the
+  # outer /create-topics call that this inner AdminClient timeout lives
+  # inside (found running this live -- confirmed in
+  # DistributedWorkersEnsemble.java, not configurable). Going above ~280s
+  # here just means the outer call times out first instead, with a less
+  # specific error; staying under 120s (OMB's original default) made the
+  # 400-topic run in docs/06-known-limitations.md fail this same way.
+  request.timeout.ms=250000
+  default.api.timeout.ms=250000
 
 producerConfig: |
   acks=all
