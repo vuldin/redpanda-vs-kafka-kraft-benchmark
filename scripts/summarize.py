@@ -46,14 +46,22 @@ def load(path):
     backlog = g("backlog", []) or [0.0]
     publish_failed = g("publishFailed", []) or [0]
     consume_failed = g("consumeFailed", []) or [0]
+    # publishRate/consumeRate are msg/s, not MB/s -- OMB's JSON has no
+    # separate throughput-in-bytes field. Its own console log derives MB/s
+    # as rate * messageSize / 1e6 (confirmed against a real run's "Pub rate
+    # ... msg/s / ... MB/s" log line, not assumed); this script previously
+    # reported raw msg/s under a "publish MB/s" header, which looked
+    # plausible for small per-topic rates (10 msg/s) but was off by ~1000x
+    # for steady-aggregate-throughput's 100,000 msg/s.
+    message_size = g("messageSize", 0)
 
     return {
         "workload": workload,
         "backend": backend,
         "driver_name": data.get("driver", ""),
         "workload_name": data.get("workload", ""),
-        "publish_rate_avg": mean(publish_rate),
-        "consume_rate_avg": mean(consume_rate),
+        "publish_rate_avg": mean(publish_rate) * message_size / 1e6,
+        "consume_rate_avg": mean(consume_rate) * message_size / 1e6,
         "backlog_max": max(backlog),
         "pub_lat_avg": g("aggregatedPublishLatencyAvg"),
         "pub_lat_p99": g("aggregatedPublishLatency99pct"),
@@ -98,7 +106,7 @@ def main():
                 print(f"{backend:<14} (no result file)")
                 continue
             print(
-                f"{backend:<14} {r['publish_rate_avg']:>13,.1f} {r['consume_rate_avg']:>13,.1f} "
+                f"{backend:<14} {r['publish_rate_avg']:>13,.3f} {r['consume_rate_avg']:>13,.3f} "
                 f"{r['pub_lat_p99']:>11,.1f} {r['pub_lat_p999']:>12,.1f} {r['e2e_lat_p99']:>11,.1f} "
                 f"{r['backlog_max']:>12,.0f} {r['publish_failed']:>10,.0f} {r['consume_failed']:>11,.0f}"
             )
