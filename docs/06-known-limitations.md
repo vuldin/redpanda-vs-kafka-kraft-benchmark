@@ -44,33 +44,52 @@ what this harness actually stresses.
 
 ## What topic creation at this scale is (and isn't) measuring
 
-400 individual `AdminClient.createTopics()` round trips (see
+300 individual `AdminClient.createTopics()` round trips (see
 `03-run-many-topics-workload.md`) is a real, intentional stress on both
 controllers' metadata paths. It is a legitimate thing to compare. But:
 
-- **`topics` is capped at 400, not the source shape's real tens-of-
-  thousands scale, by a hard limit in OMB itself - confirmed by running
-  this live, not assumed from reading the code.** OMB's
-  coordinator-to-worker HTTP client (`DistributedWorkersEnsemble.java`)
-  hardcodes a 300-second timeout on every call it makes, including the
-  single `/create-topics` call that creates every topic for a run, and
-  that constant isn't exposed through any driver.yaml setting -
-  `request.timeout.ms`/`default.api.timeout.ms` only bound the *individual*
-  AdminClient call inside the worker, not the outer HTTP call the
-  coordinator is waiting on. At 5000 topics (this workload's original,
-  pre-discovery default) the run failed outright on both backends every
-  time, with "Worker request failed (status != 200), status: 500" - not a
-  slow result, a hard failure, because topic creation couldn't finish
-  inside 300s regardless of how generous the driver-level timeouts were.
-  Measured topic-creation throughput against Redpanda on this repo's
-  reference hardware (`i4i.xlarge` brokers, `c5n.xlarge` clients) was
-  ~2.3 topics/sec (50 topics in 22.1s, from this repo's own smoke test) -
-  5000 topics would need ~36 minutes, nowhere close to fitting in 300s.
-  400 was chosen to leave comfortable margin under that ceiling. If you
-  raise `topics`, verify empirically that the run still completes within
-  300s on your own hardware before trusting the result - don't assume a
-  larger `request.timeout.ms` buys you more room, since it doesn't touch
-  the actual binding constraint.
+- **`topics` is capped at 300, not the source shape's real tens-of-
+  thousands scale, by two hard limits in OMB itself - confirmed by
+  running this live, not assumed from reading the code.**
+  1. OMB's coordinator-to-worker HTTP client
+     (`DistributedWorkersEnsemble.java`) hardcodes a 300-second timeout on
+     every call it makes, including the single `/create-topics` call that
+     creates every topic for a run, and that constant isn't exposed
+     through any driver.yaml setting - `request.timeout.ms`/
+     `default.api.timeout.ms` only bound the *individual* AdminClient
+     call inside the worker, not the outer HTTP call the coordinator is
+     waiting on. At 5000 topics (this workload's original, pre-discovery
+     default) the run failed outright on both backends every time, with
+     "Worker request failed (status != 200), status: 500" - not a slow
+     result, a hard failure, because topic creation couldn't finish
+     inside 300s regardless of how generous the driver-level timeouts
+     were. At 400 topics, Redpanda's run finished in 242s - a real
+     result, but only 58s under the ceiling. Measured topic-creation
+     throughput against Redpanda on this repo's reference hardware
+     (`i4i.xlarge` brokers, `c5n.xlarge` clients) was ~2.3 topics/sec
+     against an empty cluster (50 topics in 22.1s, from this repo's own
+     smoke test).
+  2. Both drivers create every topic via `CompletableFuture.runAsync(() ->
+     {...admin.createTopics(...).all().get();...})`, which blocks on
+     Java's shared `ForkJoinPool.commonPool()` with no dedicated
+     executor. That pool's compensation mechanism for blocked tasks caps
+     out at 256 spare threads by default, independent of CPU core count.
+     At exactly 400 concurrent create-topic calls, Kafka-KRaft hit
+     `RejectedExecutionException: Thread limit exceeded replacing blocked
+     worker` on its very first attempt against an otherwise-empty
+     cluster - Redpanda's 400-topic run happened not to trip this same
+     race that same run, which is exactly the problem with relying on
+     it: it's timing-dependent, not something `topics` being "under 400"
+     reliably avoids. `scripts/benchmark-worker.service` raises the cap
+     via `JAVA_TOOL_OPTIONS` so this doesn't come back as flakiness at
+     whatever `topics` value you choose - it does not do anything about
+     constraint 1.
+
+  300 leaves real margin against both. If you raise `topics`, verify
+  empirically that the run still completes well within 300s on your own
+  hardware before trusting the result - don't assume a larger
+  `request.timeout.ms` buys you more room, since it doesn't touch either
+  actual binding constraint.
 - OMB has no batch-topic-creation path on either driver, so this measures
   "serial per-topic creation cost," not "the fastest way either system can
   actually create topics at scale" (both expose faster bulk paths outside

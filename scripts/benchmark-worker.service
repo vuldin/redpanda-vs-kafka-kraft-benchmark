@@ -5,6 +5,17 @@ After=network.target
 [Service]
 User=REPLACE_ME
 WorkingDirectory=/opt/benchmark
+# Both OMB drivers (driver-kafka and driver-redpanda) create every topic via
+# CompletableFuture.runAsync(() -> { ...admin.createTopics(...).all().get(); }),
+# which blocks on the shared ForkJoinPool.commonPool() with no dedicated
+# executor. That pool's compensation mechanism for blocked tasks has a hard
+# cap on spare threads (default 256, independent of CPU core count and not
+# reachable from any driver.yaml setting) -- found running this live against
+# Kafka-KRaft at exactly 400 concurrent create-topic calls:
+# "RejectedExecutionException: Thread limit exceeded replacing blocked
+# worker". Raising the cap via JAVA_TOOL_OPTIONS removes the risk outright
+# rather than relying on staying under it by luck.
+Environment="JAVA_TOOL_OPTIONS=-Djava.util.concurrent.ForkJoinPool.common.maximumSpares=2000"
 ExecStart=/opt/benchmark/bin/benchmark-worker
 Restart=on-failure
 LimitNOFILE=1000000

@@ -32,20 +32,39 @@ name: Many-small-topics job-fleet workload
 # especially under KRaft.
 #
 # `topics` is capped well below the source shape's real count (tens of
-# thousands) by a hard, non-configurable constraint discovered running this
-# live: OMB's coordinator-to-worker HTTP client (DistributedWorkersEnsemble.
-# java) hardcodes a 300-second request timeout on every call, including the
-# single /create-topics call that creates every topic for a run. No
-# driver.yaml setting can raise it. Measured topic-creation throughput
-# against Redpanda on this hardware (i4i.xlarge brokers, c5n.xlarge
-# clients) was ~2.3 topics/sec (50 topics in 22.1s) -- at that rate, 5000
-# topics would need ~36 minutes, so the run always fails outright with
-# "Worker request failed ... status: 500" well before most topics are
-# created. 400 topics leaves comfortable margin under the 300s ceiling
-# even if creation throughput degrades somewhat as topic count grows; raise
-# it only after confirming the run still completes within that ceiling on
-# your own hardware.
-topics: 400
+# thousands) by two hard, non-configurable-via-this-file constraints found
+# running this live against real AWS clusters, not assumed from reading
+# the code:
+#
+# 1. OMB's coordinator-to-worker HTTP client (DistributedWorkersEnsemble.
+#    java) hardcodes a 300-second request timeout on every call, including
+#    the single /create-topics call that creates every topic for a run. No
+#    driver.yaml setting can raise it. Measured topic-creation throughput
+#    against Redpanda on this hardware (i4i.xlarge brokers, c5n.xlarge
+#    clients) was ~2.3 topics/sec on an empty cluster (50 topics in
+#    22.1s); at 400 topics, actual creation took 242s -- uncomfortably
+#    close to the 300s ceiling. 5000 topics (this workload's original
+#    default) needs ~36 minutes and always fails outright with "Worker
+#    request failed ... status: 500" well before most topics are created.
+# 2. Both drivers create every topic via CompletableFuture.runAsync(() ->
+#    {...admin.createTopics(...).all().get();...}), which blocks on Java's
+#    shared ForkJoinPool.commonPool() with no dedicated executor. That
+#    pool's compensation mechanism for blocked tasks has a hard cap on
+#    spare threads (default 256, independent of CPU core count) --
+#    exceeding it throws "RejectedExecutionException: Thread limit
+#    exceeded replacing blocked worker". Observed against Kafka-KRaft at
+#    exactly 400 concurrent create-topic calls, on the very first attempt
+#    against an otherwise-empty cluster. scripts/benchmark-worker.service
+#    raises this cap via JAVA_TOOL_OPTIONS, but that's a mitigation, not a
+#    reason to push `topics` arbitrarily high -- constraint 1 above still
+#    applies regardless.
+#
+# 300 leaves real margin under both: comfortably below the 256-thread
+# compensation cap, and (at ~2.3 topics/sec) around 130s of creation time
+# against ~170s of margin under the 300s ceiling. Raise `topics` only
+# after confirming empirically that a run still completes cleanly on your
+# own hardware -- don't assume either constraint scales linearly.
+topics: 300
 partitionsPerTopic: 1
 
 messageSize: 600
@@ -57,10 +76,10 @@ producersPerTopic: 1
 subscriptionsPerTopic: 1
 consumerPerSubscription: 1
 
-# Per-topic, not aggregate: 400 topics * 10 msg/s * 600B ~= 2.4 MB/s
+# Per-topic, not aggregate: 300 topics * 10 msg/s * 600B ~= 1.8 MB/s
 # aggregate at this (capped) topic count -- well below the "tens of MB/s"
-# the source shape showed, since `topics` itself is capped by the 300s OMB
-# ceiling explained above, not by a deliberate choice about aggregate
+# the source shape showed, since `topics` itself is capped by the hard OMB
+# constraints explained above, not by a deliberate choice about aggregate
 # throughput. If you scale `topics` up or down (after confirming the run
 # still completes under that ceiling on your own hardware), decide
 # deliberately whether to hold this fixed (aggregate throughput scales with
