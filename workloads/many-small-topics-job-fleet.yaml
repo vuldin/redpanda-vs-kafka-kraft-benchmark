@@ -29,9 +29,23 @@ name: Many-small-topics job-fleet workload
 #
 # Topic creation at this count is itself part of what you're timing - see
 # docs/06-known-limitations.md for why it's slower than you might expect,
-# especially under KRaft. Scale `topics` up once this runs cleanly (docs/03).
-
-topics: 5000
+# especially under KRaft.
+#
+# `topics` is capped well below the source shape's real count (tens of
+# thousands) by a hard, non-configurable constraint discovered running this
+# live: OMB's coordinator-to-worker HTTP client (DistributedWorkersEnsemble.
+# java) hardcodes a 300-second request timeout on every call, including the
+# single /create-topics call that creates every topic for a run. No
+# driver.yaml setting can raise it. Measured topic-creation throughput
+# against Redpanda on this hardware (i4i.xlarge brokers, c5n.xlarge
+# clients) was ~2.3 topics/sec (50 topics in 22.1s) -- at that rate, 5000
+# topics would need ~36 minutes, so the run always fails outright with
+# "Worker request failed ... status: 500" well before most topics are
+# created. 400 topics leaves comfortable margin under the 300s ceiling
+# even if creation throughput degrades somewhat as topic count grows; raise
+# it only after confirming the run still completes within that ceiling on
+# your own hardware.
+topics: 400
 partitionsPerTopic: 1
 
 messageSize: 600
@@ -43,13 +57,14 @@ producersPerTopic: 1
 subscriptionsPerTopic: 1
 consumerPerSubscription: 1
 
-# Per-topic, not aggregate: 5000 topics * 10 msg/s * 600B ~= 30 MB/s
-# aggregate - a similar ballpark to the "tens of MB/s" the source shape
-# showed alongside a much larger connection count. If you scale `topics` up
-# or down, decide deliberately whether to hold this fixed (aggregate
-# throughput scales with topic count) or scale it inversely (aggregate
-# throughput held constant) - both are valid reads of "many small topics",
-# pick based on what you're trying to show.
+# Per-topic, not aggregate: 400 topics * 10 msg/s * 600B ~= 2.4 MB/s
+# aggregate at this (capped) topic count -- well below the "tens of MB/s"
+# the source shape showed, since `topics` itself is capped by the 300s OMB
+# ceiling explained above, not by a deliberate choice about aggregate
+# throughput. If you scale `topics` up or down (after confirming the run
+# still completes under that ceiling on your own hardware), decide
+# deliberately whether to hold this fixed (aggregate throughput scales with
+# topic count) or scale it inversely (aggregate throughput held constant).
 producerRate: 10
 
 consumerBacklogSizeGB: 0

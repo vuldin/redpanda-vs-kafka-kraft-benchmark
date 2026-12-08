@@ -44,17 +44,36 @@ what this harness actually stresses.
 
 ## What topic creation at this scale is (and isn't) measuring
 
-5000 individual `AdminClient.createTopics()` round trips (see
+400 individual `AdminClient.createTopics()` round trips (see
 `03-run-many-topics-workload.md`) is a real, intentional stress on both
 controllers' metadata paths. It is a legitimate thing to compare. But:
 
-- It's sensitive to `request.timeout.ms`/`default.api.timeout.ms` (raised
-  to 120s in `driver/driver-*.yaml` on both backends) - a harsher timeout
-  would fail the run outright rather than produce a slower number, so
-  don't read "it didn't time out" as "it was fast."
+- **`topics` is capped at 400, not the source shape's real tens-of-
+  thousands scale, by a hard limit in OMB itself - confirmed by running
+  this live, not assumed from reading the code.** OMB's
+  coordinator-to-worker HTTP client (`DistributedWorkersEnsemble.java`)
+  hardcodes a 300-second timeout on every call it makes, including the
+  single `/create-topics` call that creates every topic for a run, and
+  that constant isn't exposed through any driver.yaml setting -
+  `request.timeout.ms`/`default.api.timeout.ms` only bound the *individual*
+  AdminClient call inside the worker, not the outer HTTP call the
+  coordinator is waiting on. At 5000 topics (this workload's original,
+  pre-discovery default) the run failed outright on both backends every
+  time, with "Worker request failed (status != 200), status: 500" - not a
+  slow result, a hard failure, because topic creation couldn't finish
+  inside 300s regardless of how generous the driver-level timeouts were.
+  Measured topic-creation throughput against Redpanda on this repo's
+  reference hardware (`i4i.xlarge` brokers, `c5n.xlarge` clients) was
+  ~2.3 topics/sec (50 topics in 22.1s, from this repo's own smoke test) -
+  5000 topics would need ~36 minutes, nowhere close to fitting in 300s.
+  400 was chosen to leave comfortable margin under that ceiling. If you
+  raise `topics`, verify empirically that the run still completes within
+  300s on your own hardware before trusting the result - don't assume a
+  larger `request.timeout.ms` buys you more room, since it doesn't touch
+  the actual binding constraint.
 - OMB has no batch-topic-creation path on either driver, so this measures
   "serial per-topic creation cost," not "the fastest way either system can
-  actually create 5000 topics" (both expose faster bulk paths outside
+  actually create topics at scale" (both expose faster bulk paths outside
   OMB - this harness intentionally doesn't use them, since the point is a
   like-for-like client-driven comparison).
 

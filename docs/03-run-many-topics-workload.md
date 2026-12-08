@@ -9,13 +9,14 @@ A fleet of many short-lived worker processes, each producing to and
 consuming from its own small topic - a pattern common to batch job
 schedulers, CI systems, and telemetry fleets generally. Concretely:
 
-- 5000 topics, the overwhelming majority with exactly 1 partition each -
-  the topic *count* is the thing under test, not per-topic throughput.
+- 400 topics (capped down from the source shape's real tens-of-thousands
+  count by a hard OMB limit - see "why this workload is slow to start"
+  below), the overwhelming majority with exactly 1 partition each - the
+  topic *count* is the thing under test, not per-topic throughput.
 - Small messages (600 bytes), not OMB's usual 1-4KB+ defaults.
 - RF=3 (set in `driver/driver-*.yaml`, not the workload file).
-- A modest per-topic produce rate (10 msg/s), which at 5000 topics still
-  adds up to a real aggregate (~30 MB/s) - but the point of this workload
-  is topic/connection count, not that aggregate number.
+- A modest per-topic produce rate (10 msg/s) - the point of this workload
+  is topic/connection count, not aggregate throughput.
 
 Read `06-known-limitations.md` before you run this - it's short, and it
 tells you what *not* to conclude from the result.
@@ -38,10 +39,22 @@ that order, and saves the result JSONs.
 Topic *creation* at this count is itself part of what you're timing, not
 overhead to route around. OMB's `AdminClient.createTopics()` call is
 issued once per topic (there's no batch-create path in OMB's driver
-code), so 5000 topics means 5000 individual controller round trips before
+code), so 400 topics means 400 individual controller round trips before
 the first message is even produced. `driver/driver-*.yaml` raises
-`request.timeout.ms`/`default.api.timeout.ms` to 120s on both backends
-specifically to give this room to complete without the run failing outright.
+`request.timeout.ms`/`default.api.timeout.ms` to 120s on both backends to
+give individual AdminClient calls room, but that setting can't rescue a
+run from the *real* ceiling: OMB's coordinator-to-worker HTTP client
+(`DistributedWorkersEnsemble.java`) hardcodes a 300-second timeout on
+every call, including the single `/create-topics` call that creates every
+topic for the run, and no driver.yaml setting reaches it. Found running
+this live: at 5000 topics (the source shape's generalized scale before
+this cap), the run failed outright every time with "Worker request failed
+... status: 500" because topic creation couldn't finish inside 300s on
+either backend. 400 topics was chosen empirically to leave comfortable
+margin under that ceiling (measured ~2.3 topics/sec against Redpanda on
+`i4i.xlarge` brokers - 50 topics in 22.1s during this repo's own smoke
+test). If you raise `topics`, confirm the run still completes within 300s
+on your own hardware before trusting the result.
 
 Expect the setup phase (before `warmupDurationMinutes` even starts) to
 take noticeably longer than you're used to from a conventional OMB
