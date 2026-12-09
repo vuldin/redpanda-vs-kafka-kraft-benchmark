@@ -1,4 +1,4 @@
-name: redpanda-job-fleet-driver
+name: redpanda-driver
 
 # OMB driver-redpanda client config for comparing Redpanda against KRaft-mode
 # Kafka. bootstrap.servers is filled in by the Ansible deploy (or by hand,
@@ -14,34 +14,20 @@ reset: true
 
 topicConfig: |
   min.insync.replicas=2
-  # The source workload shape this repo generalizes used 7-day total
-  # retention with a short local hot tier under Tiered Storage. Tiered
-  # Storage is out of scope for this repo (see a separate existing project
-  # for that), so this is a flat 7-day retention with no tiering.
+  # Flat 7-day retention, no tiering. Tiered Storage is out of scope for
+  # this repo (see a separate existing project for that).
   retention.ms=604800000
 
 commonConfig: |
   bootstrap.servers=REPLACE_ME:9092
-  # The source workload shape authenticates via SASL/SCRAM+TLS. Disabled by
-  # default so the smoke test needs no cert/credential setup; uncomment to
-  # match it (see ansible/deploy-redpanda.yaml's sasl_enabled var).
+  # SASL/SCRAM+TLS disabled by default so the smoke test needs no
+  # cert/credential setup; uncomment to enable (see
+  # ansible/deploy-redpanda.yaml's sasl_enabled var).
   # security.protocol=SASL_SSL
   # sasl.mechanism=SCRAM-SHA-256
   # sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="REPLACE_ME" password="REPLACE_ME";
-  #
-  # Raised from the 30s client default: the many-small-topics workload
-  # issues one AdminClient.createTopics() round trip PER topic (OMB has no
-  # batch-create path), and each is a real round trip to the controller -
-  # see docs/06-known-limitations.md. 250s, not higher: OMB's
-  # coordinator-to-worker HTTP client hardcodes a 300s timeout on the
-  # outer /create-topics call that this inner AdminClient timeout lives
-  # inside (found running this live -- confirmed in
-  # DistributedWorkersEnsemble.java, not configurable). Going above ~280s
-  # here just means the outer call times out first instead, with a less
-  # specific error; staying under 120s (OMB's original default) made the
-  # 400-topic run in docs/06-known-limitations.md fail this same way.
-  request.timeout.ms=250000
-  default.api.timeout.ms=250000
+  request.timeout.ms=60000
+  default.api.timeout.ms=60000
 
 producerConfig: |
   acks=all

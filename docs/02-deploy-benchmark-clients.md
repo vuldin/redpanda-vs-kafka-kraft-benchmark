@@ -74,4 +74,4 @@ curl -s -o /dev/null http://<client-ip>:8080/ && echo "worker up" || echo "worke
 ```
 
 Once you're confident in client placement and sizing, move on to
-`03-run-many-topics-workload.md`.
+`03-run-steady-throughput-workload.md`.

@@ -75,8 +75,8 @@ instead, verifies the KRaft quorum itself came up healthy via
 done.
 
 Both playbooks support an optional SASL/SCRAM admin user
-(`-e sasl_enabled=true`), matching the auth model the primary workload's
-shape is generalized from. It's off by default so the quickstart needs no
+(`-e sasl_enabled=true`), for testing against a more production-realistic
+auth model. It's off by default so the quickstart needs no
 cert/credential setup. If you turn it on for Kafka: SCRAM credentials
 can't be set inline in a broker's JAAS config (that syntax is client-side
 only - SCRAM credentials are salted/hashed and must live in the metadata

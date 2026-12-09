@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Summarize OMB result JSONs from scripts/run-comparison.sh into a
-side-by-side Redpanda-vs-Kafka-KRaft comparison table per workload.
+side-by-side Redpanda-vs-Kafka-KRaft comparison per workload: one
+throughput table, plus a publish-latency and an end-to-end-latency
+percentile table (p50/p90/p95/p99/p99.9).
 
 OMB's result schema is driver-agnostic (both drivers populate the same
 fields), so this script doesn't care which backend produced a given file --
@@ -17,6 +19,43 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 from statistics import mean
+
+# p99 alone can hide a system whose typical (p50) latency is worse, or
+# whose spread under load (p90/p95) is much wider, even when the tail
+# looks fine. These five give the shape of the distribution, not just one
+# point on it.
+PERCENTILES = (50, 90, 95, 99, 99.9)
+
+# OMB only exposes these percentiles as exact, named fields
+# (aggregatedPublishLatency<suffix>, aggregatedEndToEndLatency<suffix>).
+# p90 isn't one of them -- it's derived from OMB's own *Quantiles map below.
+_EXACT_SUFFIX = {50: "50pct", 75: "75pct", 95: "95pct", 99: "99pct", 99.9: "999pct", 99.99: "9999pct"}
+
+
+def pct_label(p):
+    return f"p{p:g}"
+
+
+def nearest_quantile(quantiles, target_pct):
+    """quantiles: OMB's own {percentile-as-string: latency-ms} t-digest map
+    (2000+ points/run). Nearest-match, not exact -- only used when OMB
+    doesn't expose the percentile as a named field (e.g. p90)."""
+    if not quantiles:
+        return float("nan")
+    return min(quantiles.items(), key=lambda kv: abs(float(kv[0]) - target_pct))[1]
+
+
+def latency_percentiles(data, prefix):
+    """prefix: 'aggregatedPublishLatency' or 'aggregatedEndToEndLatency'."""
+    quantiles = data.get(prefix + "Quantiles", {})
+    result = {}
+    for p in PERCENTILES:
+        suffix = _EXACT_SUFFIX.get(p)
+        if suffix and prefix + suffix in data:
+            result[p] = data[prefix + suffix]
+        else:
+            result[p] = nearest_quantile(quantiles, p)
+    return result
 
 
 def load(path):
@@ -49,26 +88,17 @@ def load(path):
     # publishRate/consumeRate are msg/s, not MB/s -- OMB's JSON has no
     # separate throughput-in-bytes field. Its own console log derives MB/s
     # as rate * messageSize / 1e6 (confirmed against a real run's "Pub rate
-    # ... msg/s / ... MB/s" log line, not assumed); this script previously
-    # reported raw msg/s under a "publish MB/s" header, which looked
-    # plausible for small per-topic rates (10 msg/s) but was off by ~1000x
-    # for steady-aggregate-throughput's 100,000 msg/s.
+    # ... msg/s / ... MB/s" log line, not assumed).
     message_size = g("messageSize", 0)
 
     return {
         "workload": workload,
         "backend": backend,
-        "driver_name": data.get("driver", ""),
-        "workload_name": data.get("workload", ""),
         "publish_rate_avg": mean(publish_rate) * message_size / 1e6,
         "consume_rate_avg": mean(consume_rate) * message_size / 1e6,
         "backlog_max": max(backlog),
-        "pub_lat_avg": g("aggregatedPublishLatencyAvg"),
-        "pub_lat_p99": g("aggregatedPublishLatency99pct"),
-        "pub_lat_p999": g("aggregatedPublishLatency999pct"),
-        "e2e_lat_avg": g("aggregatedEndToEndLatencyAvg"),
-        "e2e_lat_p99": g("aggregatedEndToEndLatency99pct"),
-        "e2e_lat_p999": g("aggregatedEndToEndLatency999pct"),
+        "pub_lat": latency_percentiles(data, "aggregatedPublishLatency"),
+        "e2e_lat": latency_percentiles(data, "aggregatedEndToEndLatency"),
         "publish_failed": sum(publish_failed),
         "consume_failed": sum(consume_failed),
     }
@@ -79,6 +109,19 @@ def delta_pct(a, b):
     if b == 0:
         return float("nan")
     return (a - b) / b * 100.0
+
+
+def print_latency_table(title, backends, field):
+    print(f"\n{title}")
+    header = f"{'backend':<14}" + "".join(f"{pct_label(p) + ' ms':>11}" for p in PERCENTILES)
+    print(header)
+    for backend in ("redpanda", "kafka-kraft"):
+        r = backends.get(backend)
+        if not r:
+            print(f"{backend:<14} (no result file)")
+            continue
+        row = f"{backend:<14}" + "".join(f"{r[field][p]:>11,.1f}" for p in PERCENTILES)
+        print(row)
 
 
 def main():
@@ -97,7 +140,6 @@ def main():
         print(f"\n=== {workload} ===")
         print(
             f"{'backend':<14} {'publish MB/s':>13} {'consume MB/s':>13} "
-            f"{'pub p99 ms':>11} {'pub p999 ms':>12} {'e2e p99 ms':>11} "
             f"{'backlog max':>12} {'pub failed':>10} {'cons failed':>11}"
         )
         for backend in ("redpanda", "kafka-kraft"):
@@ -107,23 +149,26 @@ def main():
                 continue
             print(
                 f"{backend:<14} {r['publish_rate_avg']:>13,.3f} {r['consume_rate_avg']:>13,.3f} "
-                f"{r['pub_lat_p99']:>11,.1f} {r['pub_lat_p999']:>12,.1f} {r['e2e_lat_p99']:>11,.1f} "
                 f"{r['backlog_max']:>12,.0f} {r['publish_failed']:>10,.0f} {r['consume_failed']:>11,.0f}"
             )
+
+        print_latency_table("publish latency percentiles:", backends, "pub_lat")
+        print_latency_table("end-to-end latency percentiles:", backends, "e2e_lat")
 
         if "redpanda" in backends and "kafka-kraft" in backends:
             rp, kf = backends["redpanda"], backends["kafka-kraft"]
             print(
-                "delta% (redpanda vs kafka-kraft, single run -- not a statistically "
-                "validated difference; see docs/05-compare-results.md):"
+                "\ndelta% (redpanda vs kafka-kraft, single run -- not a statistically "
+                "validated difference; see docs/04-compare-results.md):"
             )
-            for label, key in (
-                ("publish rate", "publish_rate_avg"),
-                ("consume rate", "consume_rate_avg"),
-                ("publish p99 latency", "pub_lat_p99"),
-                ("e2e p99 latency", "e2e_lat_p99"),
-            ):
-                print(f"  {label:<22} {delta_pct(rp[key], kf[key]):+.1f}%")
+            print(f"  {'publish rate':<22} {delta_pct(rp['publish_rate_avg'], kf['publish_rate_avg']):+.1f}%")
+            print(f"  {'consume rate':<22} {delta_pct(rp['consume_rate_avg'], kf['consume_rate_avg']):+.1f}%")
+            for p in PERCENTILES:
+                label = f"publish {pct_label(p)} latency"
+                print(f"  {label:<22} {delta_pct(rp['pub_lat'][p], kf['pub_lat'][p]):+.1f}%")
+            for p in PERCENTILES:
+                label = f"e2e {pct_label(p)} latency"
+                print(f"  {label:<22} {delta_pct(rp['e2e_lat'][p], kf['e2e_lat'][p]):+.1f}%")
 
 
 if __name__ == "__main__":

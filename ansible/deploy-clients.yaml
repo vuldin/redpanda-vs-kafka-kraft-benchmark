@@ -9,8 +9,7 @@
 #   omb_local_tarball  path to a prebuilt OMB *-bin.tar.gz; if set, shipped
 #                      instead of building from source (faster, optional)
 #   client_heap_gb     JVM heap for benchmark-worker (default: 4; raise this
-#                      for the many-small-topics-job-fleet workload's higher
-#                      topic/connection count)
+#                      if a workload needs a higher connection/thread count)
 #
 
 - name: Set up the OMB load client
@@ -64,8 +63,6 @@
       loop:
         - { src: "../driver/driver-redpanda.yaml", dest: "/opt/benchmark/driver/driver-redpanda.yaml" }
         - { src: "../driver/driver-kafka-kraft.yaml", dest: "/opt/benchmark/driver/driver-kafka-kraft.yaml" }
-        - { src: "../workloads/many-small-topics-job-fleet.yaml", dest: "/opt/benchmark/workloads/many-small-topics-job-fleet.yaml" }
-        - { src: "../workloads/shared-control-topics.yaml", dest: "/opt/benchmark/workloads/shared-control-topics.yaml" }
         - { src: "../workloads/steady-aggregate-throughput.yaml", dest: "/opt/benchmark/workloads/steady-aggregate-throughput.yaml" }
 
     # bin/benchmark-worker hardcodes a -javaagent path at /opt/benchmark/ top

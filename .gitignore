@@ -28,3 +28,4 @@ ssh_key*
 # OS / editor noise
 .DS_Store
 *.swp
+__pycache__/

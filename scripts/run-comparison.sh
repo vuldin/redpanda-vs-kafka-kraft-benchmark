@@ -9,7 +9,7 @@
 #
 # Env:
 #   WORKLOADS      space-separated workload basenames, no .yaml
-#                  (default: "many-small-topics-job-fleet steady-aggregate-throughput")
+#                  (default: "steady-aggregate-throughput")
 #   BENCH_PUB_KEY  SSH public key Terraform imports   (default ~/.ssh/id_rsa.pub)
 #   BENCH_SSH_KEY  matching private key                (default ~/.ssh/id_rsa)
 #   OMB_LOCAL_TARBALL  path to a prebuilt OMB *-bin.tar.gz (speeds up client setup)
@@ -21,7 +21,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PUB_KEY="${BENCH_PUB_KEY:-$HOME/.ssh/id_rsa.pub}"
 SSH_KEY="${BENCH_SSH_KEY:-$HOME/.ssh/id_rsa}"
-WORKLOADS="${WORKLOADS:-many-small-topics-job-fleet steady-aggregate-throughput}"
+WORKLOADS="${WORKLOADS:-steady-aggregate-throughput}"
 TS="$(date +%Y%m%d-%H%M%S)"
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i $SSH_KEY"
 

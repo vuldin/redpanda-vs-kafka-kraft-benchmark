@@ -3,20 +3,16 @@
 An [OpenMessaging Benchmark](https://github.com/openmessaging/benchmark)
 (OMB) harness that stands up a Redpanda cluster and an Apache Kafka cluster
 running in [KRaft mode](https://kafka.apache.org/documentation/#kraft) (no
-ZooKeeper) on comparable cloud hardware, runs the same workloads against
+ZooKeeper) on comparable cloud hardware, runs the same workload against
 both, and summarizes the results side by side.
 
-The primary workload here isn't a generic high-throughput firehose. It
-models **a fleet of many short-lived worker processes, each producing to
-and consuming from its own small topic** - a pattern common to batch job
-schedulers, CI systems, and telemetry fleets generally, where the thing
-that stresses a cluster is topic/partition/connection *count*, not raw
-MB/s. A second, conventional few-topic/high-rate workload is included
-alongside it as a sanity check, since the first workload's numbers aren't
-comparable to typical published OMB results on their own.
+The workload is a conventional single-topic, high-rate shape (1 topic, 12
+partitions, 1024B messages, 100k msg/s target) - the kind most published
+OMB comparisons use, so results here are easy to sanity-check against
+other published numbers for comparable hardware.
 
 This is not a claim that one system is always faster than the other - see
-`docs/06-known-limitations.md` for what this harness does and doesn't
+`docs/05-known-limitations.md` for what this harness does and doesn't
 actually model, read before trusting any number it produces.
 
 ## Example results
@@ -24,28 +20,34 @@ actually model, read before trusting any number it produces.
 From a single run on AWS (3-broker clusters, `i4i.xlarge`; 2 OMB clients,
 `c5n.xlarge`; see `terraform/variables.tf` for the full default sizing).
 **Single run, not a statistically validated difference** - see
-`docs/05-compare-results.md` before reading anything into the deltas, and
-`docs/06-known-limitations.md` for why `many-small-topics-job-fleet.yaml`
-runs at 300 topics here, not the tens of thousands its source shape
-generalizes.
+`docs/04-compare-results.md` before reading anything into the deltas.
 
 ```
-=== many-small-topics-job-fleet (300 topics) ===
-backend         publish MB/s  consume MB/s  pub p99 ms  pub p999 ms  e2e p99 ms  backlog max
-redpanda               0.006         0.006       105.0        106.6       105.4           47
-kafka-kraft            0.006         0.006       103.0        103.4       103.1          186
-
 === steady-aggregate-throughput ===
-backend         publish MB/s  consume MB/s  pub p99 ms  pub p999 ms  e2e p99 ms  backlog max
-redpanda             102.446       204.891         8.5         12.5         8.9          179
-kafka-kraft          102.423       204.845        13.6         23.3        14.2        1,639
+backend         publish MB/s  consume MB/s  backlog max pub failed cons failed
+redpanda             102.446       204.891          179          0           0
+kafka-kraft          102.423       204.845        1,639          0           0
+
+publish latency percentiles:
+backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
+redpanda              2.5        4.6        5.8        8.5       12.5
+kafka-kraft           4.9       10.3       11.4       13.6       23.3
+
+end-to-end latency percentiles:
+backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
+redpanda              3.2        5.2        6.3        8.9       13.0
+kafka-kraft           5.4       10.8       11.9       14.2       23.9
 ```
 
-Topic *creation* time (part of what `many-small-topics-job-fleet.yaml`
-measures, see `docs/03`) differed sharply: Redpanda took 175s to create
-300 topics, Kafka-KRaft took 8.5s. `publishFailed`/`consumeFailed` were 0
-for every run. No tuning beyond what's in `driver/*.yaml` and
-`terraform/variables.tf`'s defaults was applied to either backend.
+At identical throughput (both saturating the same 100k msg/s target),
+Redpanda's latency was lower across the *whole* distribution, not just
+the tail: publish p50 roughly half of Kafka-KRaft's (2.5ms vs 4.9ms), p90
+less than half (4.6ms vs 10.3ms), and p99 about a third lower (8.5ms vs
+13.6ms) - the same pattern holds for end-to-end latency. Max backlog was
+also about 9x lower for Redpanda (179 vs 1,639 messages). `publishFailed`/
+`consumeFailed` were 0 for both runs. No tuning beyond what's in
+`driver/*.yaml` and `terraform/variables.tf`'s defaults was applied to
+either backend.
 
 ## Prerequisites
 
@@ -68,11 +70,10 @@ BENCH_PUB_KEY=~/.ssh/id_rsa.pub BENCH_SSH_KEY=~/.ssh/id_rsa \
 ```
 
 This provisions both clusters and the OMB clients, runs
-`workloads/many-small-topics-job-fleet.yaml` and
 `workloads/steady-aggregate-throughput.yaml` against each backend in turn,
-writes one result JSON per (workload, backend) to `results/`, prints a
-comparison table, and tears everything down. Set `KEEP=1` to leave the
-clusters up for follow-up runs or debugging.
+writes one result JSON per backend to `results/`, prints a comparison
+table, and tears everything down. Set `KEEP=1` to leave the clusters up
+for follow-up runs or debugging.
 
 Doing it step by step instead (recommended the first time, so you can
 confirm each stage):
@@ -83,17 +84,12 @@ confirm each stage):
    them up, the client-placement/sizing concepts that still apply even
    though this is automated, and OMB's distributed-workers mechanism.
    -> `docs/02-deploy-benchmark-clients.md`
-3. **Run the primary workload.** The many-small-topics job-fleet shape -
-   what it models, what it doesn't, and what to watch while it runs.
-   -> `docs/03-run-many-topics-workload.md`
-4. **Run the sanity-check workload.** A conventional few-topic/high-rate
-   run, so you have a result that's comparable to typical published OMB
-   numbers. -> `docs/04-run-steady-throughput-workload.md`
-5. **Read the comparison.** How to read `scripts/summarize.py`'s table,
-   and what "delta%" does and doesn't tell you. -> `docs/05-compare-results.md`
-6. **Read the limitations.** What this harness doesn't model about the
-   real-world shape it's generalized from, and why. Required reading
-   given this repo's whole premise. -> `docs/06-known-limitations.md`
+3. **Run the workload.** What it models, and how to read more than just
+   p99 out of the result. -> `docs/03-run-steady-throughput-workload.md`
+4. **Read the comparison.** How to read `scripts/summarize.py`'s tables,
+   and what "delta%" does and doesn't tell you. -> `docs/04-compare-results.md`
+5. **Read the limitations.** What this harness doesn't model, and why.
+   -> `docs/05-known-limitations.md`
 
 ## Repo layout
 
@@ -102,9 +98,7 @@ driver/
   driver-redpanda.yaml                 OMB driver-redpanda config
   driver-kafka-kraft.yaml              OMB driver-kafka config, same client settings
 workloads/
-  many-small-topics-job-fleet.yaml     primary: topic-count-dominated shape
-  shared-control-topics.yaml           optional overlay: a small shared-topic cohort
-  steady-aggregate-throughput.yaml     secondary: conventional few-topic sanity check
+  steady-aggregate-throughput.yaml     conventional single-topic, high-rate shape
 terraform/
   main.tf, variables.tf, outputs.tf    both backends + OMB clients, one VPC
   hosts.ini.tpl                        renders the Ansible inventory
@@ -114,11 +108,11 @@ ansible/
   deploy-kafka-kraft.yaml              Kafka KRaft cluster bootstrap (no ZooKeeper)
   templates/                           server.properties.j2, kafka.service.j2
 scripts/
-  run-comparison.sh                    single entry point: both backends, both workloads
-  summarize.py                         parses OMB result JSONs into one table
+  run-comparison.sh                    single entry point: both backends, the workload
+  summarize.py                         parses OMB result JSONs into throughput + latency tables
   benchmark-worker.service             systemd unit for an OMB distributed worker
 docs/
-  01-06                                see Quickstart above
+  01-05                                see Quickstart above
 results/                               run output (git-ignored)
 ```
 
