@@ -78,6 +78,12 @@ end-to-end latency percentiles:
 backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
 redpanda              3.2        5.2        6.3        8.9       13.0
 kafka-kraft           5.4       10.8       11.9       14.2       23.9
+
+publish p99 tail jitter (variability of p99 across the run's sampling
+windows, not the single aggregated p99 above - see docs/04-compare-results.md):
+backend         stdev ms   cov %   min ms   max ms  windows
+redpanda            0.28     3.4     7.85     9.79       90
+kafka-kraft         2.08    14.0    13.73    33.39       90
 ```
 
 At identical throughput (both saturating the same 100k msg/s target),
@@ -86,9 +92,17 @@ the tail: publish p50 roughly half of Kafka-KRaft's (2.5ms vs 4.9ms), p90
 less than half (4.6ms vs 10.3ms), and p99 about a third lower (8.5ms vs
 13.6ms) - the same pattern holds for end-to-end latency. Max backlog was
 also about 9x lower for Redpanda (179 vs 1,639 messages). `publishFailed`/
-`consumeFailed` were 0 for both runs. See "A note on tuning" above for
-exactly what each backend's configuration does and doesn't deviate from
-its own shipped defaults.
+`consumeFailed` were 0 for both runs.
+
+Kafka-KRaft's p99 wasn't just higher on average, it was also far less
+stable: its per-window p99 had roughly 7x the relative spread of
+Redpanda's (14.0% vs 3.4% coefficient of variation) and spiked as high as
+33ms against a ~13-15ms baseline, while Redpanda's p99 barely moved
+(7.85-9.79ms) for the whole run. A single aggregated p99 number hides
+this - see "p99 tail jitter" in `docs/04-compare-results.md`.
+
+See "A note on tuning" above for exactly what each backend's
+configuration does and doesn't deviate from its own shipped defaults.
 
 ## Prerequisites
 

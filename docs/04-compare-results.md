@@ -1,8 +1,8 @@
 # 4. Read the comparison
 
 `scripts/summarize.py` parses every `results/<ts>.<workload>.<backend>.json`
-OMB produced and prints, per workload, a throughput table and two latency
-tables:
+OMB produced and prints, per workload, a throughput table, two latency
+tables, and two p99 tail-jitter tables:
 
 ```sh
 python3 scripts/summarize.py results/20261207-120000.*.json
@@ -23,6 +23,17 @@ backend-specific parsing.
   latency isolates the broker-side write path from consumer-side effects.
   Looking at more than p99 matters here - see `03-run-steady-throughput-workload.md`'s
   "Reading more than just p99" for why.
+- **p99 tail jitter** tables: the latency tables above use
+  `aggregatedPublishLatency99pct`/`aggregatedEndToEndLatency99pct` - a
+  single p99 computed over the *whole* run. OMB separately reports p99 for
+  each ~10s sampling window during the run (`publishLatency99pct` /
+  `endToEndLatency99pct`, arrays, not single values), and this table
+  summarizes how much *that* moves around: `stdev`/`cov%` (stdev as a
+  percentage of the mean, so it's comparable between backends sitting at
+  different absolute latency) and the `min`/`max` windowed p99 actually
+  seen. A backend can have a fine-looking aggregated p99 while its p99
+  swings wildly window to window - this is what would show that, which the
+  single aggregated number above cannot.
 
 ## The delta% line
 

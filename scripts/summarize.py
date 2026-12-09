@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Summarize OMB result JSONs from scripts/run-comparison.sh into a
 side-by-side Redpanda-vs-Kafka-KRaft comparison per workload: one
-throughput table, plus a publish-latency and an end-to-end-latency
-percentile table (p50/p90/p95/p99/p99.9).
+throughput table, a publish-latency and an end-to-end-latency percentile
+table (p50/p90/p95/p99/p99.9), and a p99 tail-jitter table (how much p99
+itself moves around across the run, not just where it sits on average).
 
 OMB's result schema is driver-agnostic (both drivers populate the same
 fields), so this script doesn't care which backend produced a given file --
@@ -18,7 +19,7 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
-from statistics import mean
+from statistics import mean, pstdev
 
 # p99 alone can hide a system whose typical (p50) latency is worse, or
 # whose spread under load (p90/p95) is much wider, even when the tail
@@ -56,6 +57,27 @@ def latency_percentiles(data, prefix):
         else:
             result[p] = nearest_quantile(quantiles, p)
     return result
+
+
+def tail_jitter(data, field):
+    """field: a per-interval OMB field like 'publishLatency99pct' -- the raw
+    one-value-per-sampling-window series (90 points for a 15min test at the
+    default 10s sampleRateMillis), NOT 'aggregatedPublishLatency99pct' (a
+    single value over the whole run). A run-aggregated p99 can look fine
+    while the tail actually swings wildly from one window to the next; this
+    measures that swing instead of hiding it in one number."""
+    series = data.get(field, [])
+    if not series:
+        return {"stdev": float("nan"), "cov": float("nan"), "min": float("nan"), "max": float("nan"), "n": 0}
+    m = mean(series)
+    sd = pstdev(series)
+    return {
+        "stdev": sd,
+        "cov": (sd / m * 100.0) if m else float("nan"),
+        "min": min(series),
+        "max": max(series),
+        "n": len(series),
+    }
 
 
 def load(path):
@@ -99,6 +121,8 @@ def load(path):
         "backlog_max": max(backlog),
         "pub_lat": latency_percentiles(data, "aggregatedPublishLatency"),
         "e2e_lat": latency_percentiles(data, "aggregatedEndToEndLatency"),
+        "pub_p99_jitter": tail_jitter(data, "publishLatency99pct"),
+        "e2e_p99_jitter": tail_jitter(data, "endToEndLatency99pct"),
         "publish_failed": sum(publish_failed),
         "consume_failed": sum(consume_failed),
     }
@@ -122,6 +146,22 @@ def print_latency_table(title, backends, field):
             continue
         row = f"{backend:<14}" + "".join(f"{r[field][p]:>11,.1f}" for p in PERCENTILES)
         print(row)
+
+
+def print_jitter_table(title, backends, field):
+    print(f"\n{title}")
+    header = f"{'backend':<14}{'stdev ms':>10}{'cov %':>8}{'min ms':>9}{'max ms':>9}{'windows':>9}"
+    print(header)
+    for backend in ("redpanda", "kafka-kraft"):
+        r = backends.get(backend)
+        if not r:
+            print(f"{backend:<14} (no result file)")
+            continue
+        j = r[field]
+        print(
+            f"{backend:<14}{j['stdev']:>10.2f}{j['cov']:>8.1f}{j['min']:>9.2f}"
+            f"{j['max']:>9.2f}{j['n']:>9}"
+        )
 
 
 def main():
@@ -155,6 +195,18 @@ def main():
         print_latency_table("publish latency percentiles:", backends, "pub_lat")
         print_latency_table("end-to-end latency percentiles:", backends, "e2e_lat")
 
+        print_jitter_table(
+            "publish p99 tail jitter (variability of p99 *across* sampling "
+            "windows, not the single run-aggregated p99 above -- cov% = "
+            "stdev/mean, scale-independent so it's comparable across backends "
+            "at different absolute latency):",
+            backends, "pub_p99_jitter",
+        )
+        print_jitter_table(
+            "end-to-end p99 tail jitter (same, for end-to-end latency):",
+            backends, "e2e_p99_jitter",
+        )
+
         if "redpanda" in backends and "kafka-kraft" in backends:
             rp, kf = backends["redpanda"], backends["kafka-kraft"]
             print(
@@ -169,6 +221,14 @@ def main():
             for p in PERCENTILES:
                 label = f"e2e {pct_label(p)} latency"
                 print(f"  {label:<22} {delta_pct(rp['e2e_lat'][p], kf['e2e_lat'][p]):+.1f}%")
+            print(
+                f"  {'publish p99 jitter (cov)':<22} "
+                f"{delta_pct(rp['pub_p99_jitter']['cov'], kf['pub_p99_jitter']['cov']):+.1f}%"
+            )
+            print(
+                f"  {'e2e p99 jitter (cov)':<22} "
+                f"{delta_pct(rp['e2e_p99_jitter']['cov'], kf['e2e_p99_jitter']['cov']):+.1f}%"
+            )
 
 
 if __name__ == "__main__":
