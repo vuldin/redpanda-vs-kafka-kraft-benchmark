@@ -1,6 +1,7 @@
 variable "region" {
-  type    = string
-  default = "us-east-1"
+  type        = string
+  default     = "us-west-2"
+  description = "AWS region. us-west-2 is the one this repo has actually been run and verified end-to-end in -- other regions should work (nothing else here is region-specific) but haven't been exercised."
 }
 
 variable "azs" {

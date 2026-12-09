@@ -75,8 +75,18 @@ writes one result JSON per backend to `results/`, prints a comparison
 table, and tears everything down. Set `KEEP=1` to leave the clusters up
 for follow-up runs or debugging.
 
-Doing it step by step instead (recommended the first time, so you can
-confirm each stage):
+**Expect ~55-65 minutes start to finish** (infrastructure provisioning
+and setup is ~15-20 minutes; the workload itself is a fixed ~20 minutes
+per backend, ~40 minutes total, set by `warmupDurationMinutes`/
+`testDurationMinutes` in `workloads/steady-aggregate-throughput.yaml`).
+
+**`RUNBOOK.md` has the same sequence broken into individual steps** -
+exact commands, what to check after each one, and a per-step timing
+table - for running it by hand, understanding each stage, or debugging
+one in isolation instead of running the single script above.
+
+For the concepts and reasoning behind each stage (not needed just to run
+it, but useful if something looks wrong or you're adapting this repo):
 
 1. **Provision both clusters.** `terraform apply`, then the three Ansible
    playbooks. -> `docs/01-provision-clusters.md`
