@@ -10,6 +10,13 @@ step by hand, see the README's Quickstart (`scripts/run-comparison.sh`).
 This runbook is the same sequence broken out, for understanding each
 stage or debugging one in isolation.
 
+**Validated end-to-end** against real AWS infrastructure, step by step
+exactly as written above, including a full-length (not smoke-scale) run
+of both benchmarks and a clean teardown. One real bug turned up along
+the way (a cluster-UUID caching script in `deploy-kafka-kraft.yaml` that
+never regenerated a fresh UUID because of an `echo`/trailing-newline
+bug) and was fixed; nothing else needed changing.
+
 ## 0. Prerequisites
 
 - AWS credentials in your shell (`aws sts get-caller-identity` should
