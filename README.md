@@ -15,6 +15,47 @@ This is not a claim that one system is always faster than the other - see
 `docs/05-known-limitations.md` for what this harness does and doesn't
 actually model, read before trusting any number it produces.
 
+## A note on tuning
+
+Neither backend received workload-specific or performance-motivated
+tuning. Nothing here was adjusted after watching a result come back and
+trying to make either system look better, and nothing differs between
+the two backends' client-side config (`driver/*.yaml` is identical
+field-for-field wherever both drivers support the same key).
+
+That's a different claim from "untouched install defaults", though -
+a literal hands-off default config isn't representative of how either
+system is actually run, and applying that literally would have
+asymmetrically penalized Kafka, whose out-of-the-box heap and thread
+pools aren't sized to run at any real throughput at all (not "run more
+slowly" - it would fail to keep up or fall over). Concretely:
+
+- **Redpanda** runs `rpk redpanda mode production`
+  (`ansible/deploy-redpanda.yaml`) - Redpanda's own standard production
+  startup profile (OS/NIC/CPU tuning), not the raw state it's in right
+  after `apt install`. No broker config beyond that was set.
+- **Kafka** runs with its JVM heap raised from Apache Kafka's own
+  shipped default (~1GB) to 8GB, and `num.network.threads`,
+  `num.replica.fetchers`, `replica.fetch.max.bytes`, and
+  `message.max.bytes` raised above their shipped defaults
+  (`ansible/templates/server.properties.j2`,
+  `ansible/templates/kafka.service.j2`). Without this it doesn't run at
+  this throughput, period.
+- A few other `server.properties` lines that look like deviations -
+  `log.retention.hours`, `log.segment.bytes`,
+  `offsets.topic.replication.factor`, the `transaction.state.log.*`
+  settings - are actually Apache Kafka's own real shipped defaults,
+  just stated explicitly rather than left implicit.
+- Replication factor 3 and `min.insync.replicas=2` are applied
+  identically on both sides (`driver/*.yaml`'s `topicConfig`, and
+  Kafka's broker-level defaults) for a symmetric durability posture,
+  not a performance choice for either one.
+
+If you want a strict default-vs-default comparison, or want to tune
+either side further for your own hardware or workload, that's exactly
+what this repo is a starting point for - just apply any change to both
+sides the same way, or say plainly in your own write-up if you don't.
+
 ## Example results
 
 From a single run on AWS (3-broker clusters, `i4i.xlarge`; 2 OMB clients,
@@ -45,9 +86,9 @@ the tail: publish p50 roughly half of Kafka-KRaft's (2.5ms vs 4.9ms), p90
 less than half (4.6ms vs 10.3ms), and p99 about a third lower (8.5ms vs
 13.6ms) - the same pattern holds for end-to-end latency. Max backlog was
 also about 9x lower for Redpanda (179 vs 1,639 messages). `publishFailed`/
-`consumeFailed` were 0 for both runs. No tuning beyond what's in
-`driver/*.yaml` and `terraform/variables.tf`'s defaults was applied to
-either backend.
+`consumeFailed` were 0 for both runs. See "A note on tuning" above for
+exactly what each backend's configuration does and doesn't deviate from
+its own shipped defaults.
 
 ## Prerequisites
 

@@ -52,6 +52,15 @@ production-recommended dedicated-controller topology. A result from this
 repo describes the combined-role topology specifically, not "Kafka KRaft"
 in general.
 
+## Config isn't literally "both at defaults", see the README
+
+The README's "A note on tuning" section covers this in detail: neither
+backend got workload-specific or performance-motivated tuning, but a
+few settings (Redpanda's production-mode startup, Kafka's heap and
+thread-pool sizing) deviate from each system's raw install defaults
+because the literal defaults aren't viable at this throughput, not
+because either side was being optimized past the other.
+
 ## No customer-specific detail anywhere in this repo
 
 Every number in `workloads/*.yaml` is a rounded, generalized shape, not a
