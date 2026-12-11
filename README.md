@@ -33,14 +33,19 @@ slowly" - it would fail to keep up or fall over). Concretely:
 - **Redpanda** runs `rpk redpanda mode production`
   (`ansible/deploy-redpanda.yaml`) - Redpanda's own standard production
   startup profile (OS/NIC/CPU tuning), not the raw state it's in right
-  after `apt install`. No broker config beyond that was set.
+  after `apt install`. `write_caching_default=true` is also set: by
+  default Redpanda fsyncs to disk before acking an `acks=all` produce,
+  where Kafka's `acks=all` doesn't fsync - write caching makes Redpanda
+  ack the same way Kafka does.
 - **Kafka** runs with its JVM heap raised from Apache Kafka's own
   shipped default (~1GB) to 8GB, and `num.network.threads`,
   `num.replica.fetchers`, `replica.fetch.max.bytes`, and
   `message.max.bytes` raised above their shipped defaults
   (`ansible/templates/server.properties.j2`,
   `ansible/templates/kafka.service.j2`). Without this it doesn't run at
-  this throughput, period.
+  this throughput, period. It also gets its own normal production OS
+  tuning (swappiness, TCP buffers, disabled THP, NVMe scheduler) as the
+  parity for Redpanda's `mode production` tuner.
 - A few other `server.properties` lines that look like deviations -
   `log.retention.hours`, `log.segment.bytes`,
   `offsets.topic.replication.factor`, the `transaction.state.log.*`
@@ -58,48 +63,32 @@ sides the same way, or say plainly in your own write-up if you don't.
 
 ## Example results
 
-From a single run on AWS (3-broker clusters, `i4i.xlarge`; 2 OMB clients,
-`c5n.xlarge`; see `terraform/variables.tf` for the full default sizing).
-**Single run, not a statistically validated difference** - see
-`docs/04-compare-results.md` before reading anything into the deltas.
+Single run (3-broker clusters, `i4i.xlarge`, one cluster placement group
+per backend, one AZ - see `terraform/variables.tf`). Not statistically
+validated - see `docs/04-compare-results.md`.
 
 ```
 === steady-aggregate-throughput ===
-backend         publish MB/s  consume MB/s  backlog max pub failed cons failed
-redpanda             102.446       204.891          179          0           0
-kafka-kraft          102.423       204.845        1,639          0           0
+backend        runs  publish MB/s  consume MB/s  backlog max pub failed cons failed
+redpanda          1       102.449       204.899          869          0           0
+kafka-kraft       1       102.436       204.871          284          0           0
 
 publish latency percentiles:
 backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
-redpanda              2.5        4.6        5.8        8.5       12.5
-kafka-kraft           4.9       10.3       11.4       13.6       23.3
+redpanda              1.8        4.1        5.3        7.9       11.7
+kafka-kraft           1.4        1.9        2.1        3.8       17.1
 
 end-to-end latency percentiles:
 backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
-redpanda              3.2        5.2        6.3        8.9       13.0
-kafka-kraft           5.4       10.8       11.9       14.2       23.9
+redpanda              2.5        4.6        5.8        8.4       12.2
+kafka-kraft           2.1        2.8        3.0        4.6       17.8
 
 publish p99 tail jitter (variability of p99 across the run's sampling
 windows, not the single aggregated p99 above - see docs/04-compare-results.md):
 backend         stdev ms   cov %   min ms   max ms  windows
-redpanda            0.28     3.4     7.85     9.79       90
-kafka-kraft         2.08    14.0    13.73    33.39       90
+redpanda            0.65     8.1     7.42    13.25       90
+kafka-kraft         2.67    75.7     2.36    25.70       90
 ```
-
-At identical throughput (both saturating the same 100k msg/s target),
-Redpanda's latency was lower across the *whole* distribution, not just
-the tail: publish p50 roughly half of Kafka-KRaft's (2.5ms vs 4.9ms), p90
-less than half (4.6ms vs 10.3ms), and p99 about a third lower (8.5ms vs
-13.6ms) - the same pattern holds for end-to-end latency. Max backlog was
-also about 9x lower for Redpanda (179 vs 1,639 messages). `publishFailed`/
-`consumeFailed` were 0 for both runs.
-
-Kafka-KRaft's p99 wasn't just higher on average, it was also far less
-stable: its per-window p99 had roughly 7x the relative spread of
-Redpanda's (14.0% vs 3.4% coefficient of variation) and spiked as high as
-33ms against a ~13-15ms baseline, while Redpanda's p99 barely moved
-(7.85-9.79ms) for the whole run. A single aggregated p99 number hides
-this - see "p99 tail jitter" in `docs/04-compare-results.md`.
 
 See "A note on tuning" above for exactly what each backend's
 configuration does and doesn't deviate from its own shipped defaults.
@@ -134,6 +123,12 @@ for follow-up runs or debugging.
 and setup is ~15-20 minutes; the workload itself is a fixed ~20 minutes
 per backend, ~40 minutes total, set by `warmupDurationMinutes`/
 `testDurationMinutes` in `workloads/steady-aggregate-throughput.yaml`).
+
+### Accumulating results across runs
+
+Runs accumulate in `results/` and the summary averages all of them, so
+only keep runs from the same deployment there - clear it out after any
+`terraform/` change (instance type, broker count, placement group, etc.).
 
 **`RUNBOOK.md` has the same sequence broken into individual steps** -
 exact commands, what to check after each one, and a per-step timing

@@ -149,6 +149,15 @@
     - debug: { var: cluster_join.stdout_lines }
       run_once: true
 
+    # Redpanda's acks=all default fsyncs to disk before acking; Kafka's
+    # acks=all acks on replica receipt without an equivalent fsync. Write
+    # caching makes Redpanda's acks=all match that (fsyncs on a timer/size
+    # threshold instead) -- see docs.redpanda.com write_caching_default.
+    - name: Enable write caching (acks=all without a disk fsync, like Kafka's default)
+      command: rpk cluster config set write_caching_default=true --api-urls {{ private_ip }}:9644
+      run_once: true
+      delegate_to: "{{ groups['redpanda_broker'][0] }}"
+
     # Matches the Kafka side's auth model when sasl_enabled; see
     # driver/driver-redpanda.yaml and ansible/deploy-kafka-kraft.yaml.
     - name: Create SASL/SCRAM admin user (run once, from the seed)

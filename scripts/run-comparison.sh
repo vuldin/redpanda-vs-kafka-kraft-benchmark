@@ -96,7 +96,7 @@ for WL in $WORKLOADS; do
   done
 done
 
-echo ">>> summary"
-python3 "$REPO/scripts/summarize.py" "$REPO"/results/${TS}.*.json
+echo ">>> summary (all like-for-like runs in results/ -- clear that dir out after a deployment change, see README)"
+python3 "$REPO/scripts/summarize.py" "$REPO"/results/*.json
 
-echo ">>> done. results in $REPO/results/${TS}.*"
+echo ">>> done. this run's results: $REPO/results/${TS}.*"

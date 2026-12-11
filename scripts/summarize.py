@@ -12,8 +12,14 @@ run-comparison.sh writes as:
 
     results/<timestamp>.<workload>.<backend>.json
 
+Pass more than one result file per (workload, backend) and this averages
+them, on the assumption that everything passed in is a like-for-like
+run on the same deployment -- don't mix result files across a deployment
+change (different instance types, placement groups, etc.); clear out
+results/ when the deployment changes instead, per the README.
+
 Usage:
-    summarize.py results/20261207-120000.*.json
+    summarize.py results/*.json
 """
 import json
 import sys
@@ -128,6 +134,55 @@ def load(path):
     }
 
 
+def aggregate(runs):
+    """Average a list of load() records for the same (workload, backend)
+    into one record with the same fields, plus n_runs and (for n_runs > 1)
+    run_to_run -- how much the headline numbers themselves moved between
+    runs, the across-run analog of the within-run p99 jitter above. For
+    n_runs == 1 this is just that run, unchanged."""
+    n = len(runs)
+    pub_rates = [r["publish_rate_avg"] for r in runs]
+    pub_p99s = [r["pub_lat"][99] for r in runs]
+    e2e_p99s = [r["e2e_lat"][99] for r in runs]
+
+    agg = {
+        "workload": runs[0]["workload"],
+        "backend": runs[0]["backend"],
+        "n_runs": n,
+        "publish_rate_avg": mean(pub_rates),
+        "consume_rate_avg": mean(r["consume_rate_avg"] for r in runs),
+        "backlog_max": mean(r["backlog_max"] for r in runs),
+        "publish_failed": sum(r["publish_failed"] for r in runs),
+        "consume_failed": sum(r["consume_failed"] for r in runs),
+        "pub_lat": {p: mean(r["pub_lat"][p] for r in runs) for p in PERCENTILES},
+        "e2e_lat": {p: mean(r["e2e_lat"][p] for r in runs) for p in PERCENTILES},
+        "pub_p99_jitter": aggregate_jitter([r["pub_p99_jitter"] for r in runs]),
+        "e2e_p99_jitter": aggregate_jitter([r["e2e_p99_jitter"] for r in runs]),
+    }
+    if n > 1:
+        agg["run_to_run"] = {
+            "publish_rate_cov": cov(pub_rates),
+            "pub_p99_cov": cov(pub_p99s),
+            "e2e_p99_cov": cov(e2e_p99s),
+        }
+    return agg
+
+
+def cov(values):
+    m = mean(values)
+    return (pstdev(values) / m * 100.0) if m else float("nan")
+
+
+def aggregate_jitter(jitters):
+    return {
+        "stdev": mean(j["stdev"] for j in jitters),
+        "cov": mean(j["cov"] for j in jitters),
+        "min": mean(j["min"] for j in jitters),
+        "max": mean(j["max"] for j in jitters),
+        "n": sum(j["n"] for j in jitters),
+    }
+
+
 def delta_pct(a, b):
     """a vs b, as a signed percentage. Positive = a is higher."""
     if b == 0:
@@ -164,6 +219,30 @@ def print_jitter_table(title, backends, field):
         )
 
 
+def print_run_to_run_table(backends):
+    if not any(r.get("n_runs", 1) > 1 for r in backends.values()):
+        return
+    print(
+        "\nrun-to-run variability (cov% = stdev/mean *across* runs averaged "
+        "above, not within a run -- high here means the average needs more "
+        "runs before trusting it):"
+    )
+    header = f"{'backend':<14}{'runs':>6}{'pub rate cov%':>15}{'pub p99 cov%':>14}{'e2e p99 cov%':>14}"
+    print(header)
+    for backend in ("redpanda", "kafka-kraft"):
+        r = backends.get(backend)
+        if not r:
+            continue
+        rtr = r.get("run_to_run")
+        if not rtr:
+            print(f"{backend:<14}{r['n_runs']:>6} (n=1, no run-to-run spread)")
+            continue
+        print(
+            f"{backend:<14}{r['n_runs']:>6}{rtr['publish_rate_cov']:>15.1f}"
+            f"{rtr['pub_p99_cov']:>14.1f}{rtr['e2e_p99_cov']:>14.1f}"
+        )
+
+
 def main():
     paths = sys.argv[1:]
     if not paths:
@@ -172,14 +251,16 @@ def main():
 
     rows = [load(p) for p in paths]
 
-    by_workload = defaultdict(dict)
+    by_workload = defaultdict(lambda: defaultdict(list))
     for r in rows:
-        by_workload[r["workload"]][r["backend"]] = r
+        by_workload[r["workload"]][r["backend"]].append(r)
 
-    for workload, backends in sorted(by_workload.items()):
+    for workload, backend_runs in sorted(by_workload.items()):
+        backends = {backend: aggregate(runs) for backend, runs in backend_runs.items()}
+
         print(f"\n=== {workload} ===")
         print(
-            f"{'backend':<14} {'publish MB/s':>13} {'consume MB/s':>13} "
+            f"{'backend':<14}{'runs':>5} {'publish MB/s':>13} {'consume MB/s':>13} "
             f"{'backlog max':>12} {'pub failed':>10} {'cons failed':>11}"
         )
         for backend in ("redpanda", "kafka-kraft"):
@@ -188,7 +269,7 @@ def main():
                 print(f"{backend:<14} (no result file)")
                 continue
             print(
-                f"{backend:<14} {r['publish_rate_avg']:>13,.3f} {r['consume_rate_avg']:>13,.3f} "
+                f"{backend:<14}{r['n_runs']:>5} {r['publish_rate_avg']:>13,.3f} {r['consume_rate_avg']:>13,.3f} "
                 f"{r['backlog_max']:>12,.0f} {r['publish_failed']:>10,.0f} {r['consume_failed']:>11,.0f}"
             )
 
@@ -207,11 +288,14 @@ def main():
             backends, "e2e_p99_jitter",
         )
 
+        print_run_to_run_table(backends)
+
         if "redpanda" in backends and "kafka-kraft" in backends:
             rp, kf = backends["redpanda"], backends["kafka-kraft"]
+            run_note = f"redpanda avg of {rp['n_runs']}, kafka-kraft avg of {kf['n_runs']}"
             print(
-                "\ndelta% (redpanda vs kafka-kraft, single run -- not a statistically "
-                "validated difference; see docs/04-compare-results.md):"
+                f"\ndelta% (redpanda vs kafka-kraft, {run_note} -- see "
+                "docs/04-compare-results.md before reading much into small deltas):"
             )
             print(f"  {'publish rate':<22} {delta_pct(rp['publish_rate_avg'], kf['publish_rate_avg']):+.1f}%")
             print(f"  {'consume rate':<22} {delta_pct(rp['consume_rate_avg'], kf['consume_rate_avg']):+.1f}%")

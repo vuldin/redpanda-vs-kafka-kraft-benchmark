@@ -1,14 +1,12 @@
 # 2. The benchmark clients
 
 `ansible/deploy-clients.yaml` automates client setup, but the concepts
-behind it still matter - especially if you add client machines by hand,
-change instance types, or see a number that looks off.
+behind it are covered below.
 
 ## What the playbook does
 
 On every `client` host: raises `vm.max_map_count` for the JVM, installs a
-JDK (+ Maven/git if building OMB from source, the default - pass
-`-e omb_local_tarball=/path/to/*-bin.tar.gz` to ship a pre-built one
+JDK (pass `-e omb_local_tarball=/path/to/*-bin.tar.gz` to ship a pre-built one
 instead and skip the build), installs this repo's `driver/` and
 `workloads/` files into `/opt/benchmark`, points `driver-redpanda.yaml`
 and `driver-kafka-kraft.yaml` at each backend's seed broker, and installs
@@ -19,11 +17,11 @@ survives a reboot.
 
 This benchmark exists to characterize Redpanda and Kafka, not your
 corporate network. Any meaningful network hop between an OMB client and
-the brokers dominates the result and measures that hop instead - running
-a client from outside the VPC this repo's Terraform creates isn't a
-slower variant of this test, it's a different test. The Terraform keeps
-clients and both broker groups in one VPC specifically to avoid this; if
-you add client machines outside it, check round-trip time first:
+the brokers dominates the result and measures that hop instead. Running
+a client from outside the VPC this repo's Terraform creates is a completely
+different test. The Terraform keeps clients and both broker groups in one VPC
+specifically to avoid this. If you add client machines outside it,
+check round-trip time first:
 
 ```sh
 for h in <broker-ip-1> <broker-ip-2> <broker-ip-3>; do
@@ -35,12 +33,13 @@ done
 ```
 
 Sub-millisecond to a few ms is same-AZ and fine. Tens of ms or more means
-you're on a WAN link - stop, and fix placement before trusting any number.
+you're on a WAN link. If this is the case then fix the placement since
+the results will not be comparable to previous benchmarks.
 
 ## Sizing: how many threads, and how many machines
 
 Raising a workload's `producerRate` does not add parallelism - it only
-raises the ceiling a *fixed* number of threads are allowed to try to hit.
+raises the ceiling a fixed number of threads are allowed to try to hit.
 Actual achievable throughput is bounded by how many producer/consumer
 threads you run (`producersPerTopic`, `consumerPerSubscription` in the
 workload files) and how much each one can push.
@@ -50,10 +49,11 @@ shipped, divide achieved MB/s by thread count to get a rough per-thread
 rate (re-baseline after any client placement change before trusting it),
 then size `partitionsPerTopic` / `producersPerTopic` /
 `consumerPerSubscription` to your target the same way you would for any
-OMB workload. Watch *client* CPU and network while it runs - if a client
-itself is pegged, you're measuring the client, not either broker system.
+OMB workload. Watch client CPU and network while it runs. If the client CPU
+is pegged then that's the bottleneck (and we are no longer accurately
+benchmarking Redpanda or Kafka).
 
-## Running more than one client: distributed workers
+## Distributed workers
 
 A single machine can only drive so many concurrent connections before its
 own CPU or NIC becomes the limit. `scripts/run-comparison.sh` already

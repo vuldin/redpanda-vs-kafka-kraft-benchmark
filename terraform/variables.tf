@@ -4,10 +4,10 @@ variable "region" {
   description = "AWS region. us-west-2 is the one this repo has actually been run and verified end-to-end in -- other regions should work (nothing else here is region-specific) but haven't been exercised."
 }
 
-variable "azs" {
-  type        = list(string)
-  default     = []
-  description = "AZs to spread brokers/clients across (round-robin). Empty (default) auto-selects 3 available AZs in var.region -- set this explicitly only to pin specific AZs."
+variable "az" {
+  type        = string
+  default     = ""
+  description = "AZ to deploy both backends' brokers and the clients into. Empty (default) auto-selects one available AZ in var.region. Everything shares one AZ because a cluster placement group requires it -- set this explicitly only to pin a specific AZ."
 }
 
 variable "public_key_path" {

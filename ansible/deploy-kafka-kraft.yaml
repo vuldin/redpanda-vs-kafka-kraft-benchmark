@@ -94,6 +94,28 @@
     - name: Own the data dir
       file: { path: /var/lib/kafka/data, state: directory, owner: kafka, group: kafka, mode: "0755", recurse: true }
 
+# Parity with Redpanda's `rpk redpanda mode production` (CPU/disk/network
+# tuning) -- normal production Kafka tuning, not Redpanda's tuner copied over.
+- name: OS tuning on Kafka brokers
+  hosts: kafka_broker
+  become: true
+  tasks:
+    - name: vm.swappiness=1
+      ansible.posix.sysctl: { name: vm.swappiness, value: "1", sysctl_set: true, state: present, reload: true }
+    - name: TCP/network buffer tuning for broker-to-broker replication throughput
+      ansible.posix.sysctl: { name: "{{ item.name }}", value: "{{ item.value }}", sysctl_set: true, state: present, reload: true }
+      loop:
+        - { name: net.core.rmem_max, value: "16777216" }
+        - { name: net.core.wmem_max, value: "16777216" }
+        - { name: net.ipv4.tcp_rmem, value: "4096 87380 16777216" }
+        - { name: net.ipv4.tcp_wmem, value: "4096 65536 16777216" }
+    - name: Disable transparent huge pages (not persisted across reboot -- fine for a single-boot benchmark host)
+      shell: echo never > /sys/kernel/mm/transparent_hugepage/{{ item }}
+      loop: [enabled, defrag]
+    - name: NVMe scheduler = none, on each underlying device (not the md0 wrapper)
+      shell: echo none > /sys/block/{{ item | regex_replace('^/dev/', '') }}/queue/scheduler
+      loop: "{{ nvme_devices }}"
+
 - name: Install Kafka
   hosts: kafka_broker
   become: true

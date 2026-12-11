@@ -39,24 +39,39 @@ data "aws_availability_zones" "available" {
 }
 
 locals {
-  # var.azs empty (default) -> auto-select 3 available AZs in var.region, so
-  # this module works in any region without also having to override azs by
-  # hand to match.
-  azs = length(var.azs) > 0 ? var.azs : slice(data.aws_availability_zones.available.names, 0, 3)
+  # var.az empty (default) -> auto-select the first available AZ in
+  # var.region, so this module works in any region without also having to
+  # override az by hand to match.
+  az = var.az != "" ? var.az : data.aws_availability_zones.available.names[0]
 }
 
-# One subnet per AZ so both backends' brokers/clients spread across AZs.
+# One subnet, one AZ, shared by both backends' brokers and the clients --
+# a cluster placement group (below) only works within a single AZ.
 resource "aws_subnet" "bench" {
-  for_each                = { for idx, az in local.azs : az => idx }
   vpc_id                  = aws_vpc.bench.id
-  cidr_block              = "10.0.${each.value}.0/24"
+  cidr_block              = "10.0.0.0/24"
   map_public_ip_on_launch = true
-  availability_zone       = each.key
+  availability_zone       = local.az
   tags                    = { owner = var.owner }
 }
 
-locals {
-  subnet_ids = [for az in local.azs : aws_subnet.bench[az].id]
+# Cluster placement groups, one per backend so neither gets a network-locality
+# edge over the other: each packs that backend's brokers onto nearby hardware
+# in the same AZ for low inter-broker latency and to keep the two backends'
+# exposure to host-level noisy neighbors symmetric. Requires Nitro instance
+# types (both i4i.xlarge and c5n.xlarge qualify) and can fail to launch with
+# InsufficientInstanceCapacity if AWS can't fit the brokers that close
+# together in this AZ right now -- retry, or pin a different var.az.
+resource "aws_placement_group" "redpanda" {
+  name     = "rp-vs-kafka-redpanda-${random_id.hash.hex}"
+  strategy = "cluster"
+  tags     = { owner = var.owner }
+}
+
+resource "aws_placement_group" "kafka" {
+  name     = "rp-vs-kafka-kafka-${random_id.hash.hex}"
+  strategy = "cluster"
+  tags     = { owner = var.owner }
 }
 
 data "http" "myip" {
@@ -123,8 +138,9 @@ resource "aws_instance" "redpanda_broker" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = var.broker_instance_type
   key_name               = aws_key_pair.auth.id
-  subnet_id              = local.subnet_ids[count.index % length(local.subnet_ids)]
+  subnet_id              = aws_subnet.bench.id
   vpc_security_group_ids = [aws_security_group.bench.id]
+  placement_group        = aws_placement_group.redpanda.id
   monitoring             = true
   root_block_device { volume_size = 50 }
   tags = { Name = "redpanda-broker-${count.index}", owner = var.owner, backend = "redpanda" }
@@ -135,8 +151,9 @@ resource "aws_instance" "kafka_broker" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = var.kafka_broker_instance_type != "" ? var.kafka_broker_instance_type : var.broker_instance_type
   key_name               = aws_key_pair.auth.id
-  subnet_id              = local.subnet_ids[count.index % length(local.subnet_ids)]
+  subnet_id              = aws_subnet.bench.id
   vpc_security_group_ids = [aws_security_group.bench.id]
+  placement_group        = aws_placement_group.kafka.id
   monitoring             = true
   root_block_device { volume_size = 50 }
   tags = { Name = "kafka-broker-${count.index}", owner = var.owner, backend = "kafka-kraft" }
@@ -147,7 +164,7 @@ resource "aws_instance" "client" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = var.client_instance_type
   key_name               = aws_key_pair.auth.id
-  subnet_id              = local.subnet_ids[count.index % length(local.subnet_ids)]
+  subnet_id              = aws_subnet.bench.id
   vpc_security_group_ids = [aws_security_group.bench.id]
   monitoring             = true
   root_block_device { volume_size = 50 }

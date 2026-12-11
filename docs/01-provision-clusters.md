@@ -9,25 +9,28 @@ clients and either broker group are identical.
 `terraform/main.tf` provisions, by default:
 
 - 3 Redpanda brokers and 3 Kafka (KRaft) brokers, the same EC2 instance
-  type (`i4i.xlarge` - NVMe-backed, needed for both), so a throughput/latency
-  difference traces to the systems, not to unequal hardware. Override with
+  type (`i4i.xlarge` - NVMe-backed, needed for both). Override with
   `-var broker_instance_type=...` (applies to both) or
   `-var kafka_broker_instance_type=...` (Kafka only, if you deliberately
   want to test asymmetric sizing).
 - 2 OMB client machines (`client[0]` doubles as the benchmark coordinator).
-- One shared VPC, subnet-per-AZ, and security group - full connectivity
-  inside the VPC, SSH/admin open only from the machine running Terraform.
+- One shared VPC, one subnet, and one security group, all in a single AZ
+  (`-var az=...` to override) - full connectivity inside the VPC,
+  SSH/admin open only from the machine running Terraform.
+- A cluster placement group per backend's brokers (not clients), for low
+  inter-broker latency and symmetric noisy-neighbor exposure. Can fail
+  with `InsufficientInstanceCapacity` - retry, or pin a different AZ.
 
 Set `-var deploy_redpanda=false` or `-var deploy_kafka=false` to stand up
 only one backend (useful for isolating a provisioning problem to one side).
 
-Every Kafka node runs **combined KRaft broker+controller roles** - the
+Every Kafka node runs **combined KRaft broker+controller roles**, which is the
 simplest topology, and the one that keeps node count directly comparable
 to Redpanda's N-broker model. Dedicated controller nodes are the
 production-recommended KRaft topology for a real deployment, but aren't
-wired into this repo's Ansible; if you want to test that topology, you'll
-need to add a `kafka_controller` instance group and teach
-`ansible/deploy-kafka-kraft.yaml` to split `process.roles` by group.
+wired into this repo's Ansible. If you want to test that topology, add a
+`kafka_controller` instance group and modify `ansible/deploy-kafka-kraft.yaml`
+to split `process.roles` by group.
 
 ## Apply
 
@@ -60,19 +63,12 @@ ansible-playbook deploy-redpanda.yaml --private-key ~/.ssh/id_rsa
 ansible-playbook deploy-kafka-kraft.yaml --private-key ~/.ssh/id_rsa
 ```
 
-`deploy-redpanda.yaml` does the usual: NVMe -> XFS, installs Redpanda from
-the public apt repo, `rpk redpanda config bootstrap`, `rpk redpanda mode
-production`, waits for every broker to join.
+`deploy-redpanda.yaml` does the usual Redpanda deployment tasks: NVMe, XFS, installs Redpanda,
+`rpk redpanda config bootstrap`, `rpk redpanda mode production`, waits for every broker to join.
 
-`deploy-kafka-kraft.yaml` is the one with no local precedent to lean on.
-It generates a cluster UUID on the first broker, renders
-`templates/server.properties.j2` (combined `process.roles=broker,controller`,
-`controller.quorum.voters` pointing at every node), runs `kafka-storage.sh
-format` on every node - idempotent, so re-running the playbook against a
-live cluster is safe - and then, because there's no ZooKeeper to wait on
-instead, verifies the KRaft quorum itself came up healthy via
-`kafka-metadata-quorum.sh describe --status` before calling the deploy
-done.
+`deploy-kafka-kraft.yaml` generates a cluster UUID on the first broker, renders
+`templates/server.properties.j2`, runs `kafka-storage.sh format` on every node,
+and then verifies the KRaft quorum itself came up healthy.
 
 Both playbooks support an optional SASL/SCRAM admin user
 (`-e sasl_enabled=true`), for testing against a more production-realistic
