@@ -2,7 +2,7 @@
 
 Follow this top to bottom, in order. Every command is meant to be
 copy-pasted as-is (substitute `<...>` placeholders only). Each step says
-what to expect and how long it typically takes - see the timing table at
+what to expect and how long it typically takes; see the timing table at
 the end for the full picture before you start.
 
 If you'd rather run everything with one command instead of following each
@@ -72,7 +72,7 @@ cd ../ansible
 ansible-playbook deploy-clients.yaml --private-key ~/.ssh/id_rsa
 ```
 
-Backend-agnostic: installs a JDK, builds OMB from source (the default -
+Backend-agnostic: installs a JDK, builds OMB from source (the default;
 pass `-e omb_local_tarball=/path/to/*-bin.tar.gz` to skip the build if
 you have a prebuilt tarball), and starts `benchmark-worker` on both
 client machines.
@@ -128,7 +128,7 @@ ssh -i ~/.ssh/id_rsa "ubuntu@$COORD" \
 
 **This takes ~20 minutes** (5 min warmup + 15 min test, per
 `workloads/steady-aggregate-throughput.yaml`). It prints a `Pub rate ...
-msg/s / ... MB/s` line roughly once a second while running - that's
+msg/s / ... MB/s` line roughly once a second while running. That's
 normal, not a hang.
 
 **Check:** the run ends by printing the path to a result JSON (e.g.
@@ -168,8 +168,8 @@ python3 scripts/summarize.py results/${TS}.*.json
 
 **Check:** both a throughput table and two latency-percentile tables
 print, with `pub failed`/`cons failed` at 0 for both backends. If either
-is nonzero, something went wrong with that run - don't trust its
-latency/throughput numbers, fix the cause, and re-run step 6 or 7 for
+is nonzero, something went wrong with that run. Don't trust its
+latency/throughput numbers; fix the cause, and re-run step 6 or 7 for
 that backend only.
 
 ## 9. Tear down
@@ -202,6 +202,6 @@ left running and billing.
 | **Total** | **~55-65 minutes**, start to finish |
 
 Steps 6-7 dominate and are fixed by `warmupDurationMinutes`/
-`testDurationMinutes` in `workloads/steady-aggregate-throughput.yaml` -
-lower those for a faster (less statistically meaningful) smoke test; see
+`testDurationMinutes` in `workloads/steady-aggregate-throughput.yaml`.
+Lower those for a faster (less statistically meaningful) smoke test; see
 `docs/03-run-steady-throughput-workload.md`.

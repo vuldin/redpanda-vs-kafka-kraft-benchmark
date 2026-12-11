@@ -38,7 +38,7 @@ the results will not be comparable to previous benchmarks.
 
 ## Sizing: how many threads, and how many machines
 
-Raising a workload's `producerRate` does not add parallelism - it only
+Raising a workload's `producerRate` does not add parallelism; it only
 raises the ceiling a fixed number of threads are allowed to try to hit.
 Actual achievable throughput is bounded by how many producer/consumer
 threads you run (`producersPerTopic`, `consumerPerSubscription` in the
@@ -59,14 +59,14 @@ A single machine can only drive so many concurrent connections before its
 own CPU or NIC becomes the limit. `scripts/run-comparison.sh` already
 passes `--workers http://client1:8080,http://client2:8080,...` (every
 client the Terraform created) to `bin/benchmark`, so this is handled for
-you by default - `client_count` in `terraform/variables.tf` controls how
+you by default; `client_count` in `terraform/variables.tf` controls how
 many. OMB has no single-remote-worker mode, so this repo's default of 2
 is the minimum that actually exercises distributed mode rather than
 silently falling back to one embedded process.
 
 To confirm a worker is actually up before trusting a run against it (the
 worker, built on Javalin, has no handler for `/` and returns 404 there
-even when healthy - don't use `curl -f`, which treats the 404 itself as
+even when healthy; don't use `curl -f`, which treats the 404 itself as
 failure):
 
 ```sh

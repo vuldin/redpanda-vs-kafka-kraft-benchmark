@@ -1,41 +1,40 @@
 # Redpanda vs. Kafka (KRaft mode) benchmark
 
 An [OpenMessaging Benchmark](https://github.com/openmessaging/benchmark)
-(OMB) harness that stands up a Redpanda cluster and an Apache Kafka cluster
-running in [KRaft mode](https://kafka.apache.org/documentation/#kraft) (no
-ZooKeeper) on comparable cloud hardware, runs the same workload against
-both, and summarizes the results side by side.
+(OMB) harness that deploys a Redpanda cluster and an Apache Kafka cluster
+running in [KRaft mode](https://kafka.apache.org/documentation/#kraft)
+on comparable cloud hardware, tunes both with production tuning, runs the
+same workload against both, and summarizes the results side by side.
 
-The workload is a conventional single-topic, high-rate shape (1 topic, 12
-partitions, 1024B messages, 100k msg/s target) - the kind most published
-OMB comparisons use, so results here are easy to sanity-check against
-other published numbers for comparable hardware.
+The workload is 1 topic, 12 partitions, 1024B messages, and a 100k msg/s
+target. This is the kind of workload most published OMB comparisons use,
+so results here are easy to sanity-check against other published numbers
+for comparable hardware.
 
-This is not a claim that one system is always faster than the other - see
+This is not a claim that one system is always faster than the other. See
 `docs/05-known-limitations.md` for what this harness does and doesn't
-actually model, read before trusting any number it produces.
+actually model.
 
 ## A note on tuning
 
 Neither backend received workload-specific or performance-motivated
 tuning. Nothing here was adjusted after watching a result come back and
 trying to make either system look better, and nothing differs between
-the two backends' client-side config (`driver/*.yaml` is identical
-field-for-field wherever both drivers support the same key).
+the two backends' client-side config.
 
-That's a different claim from "untouched install defaults", though -
-a literal hands-off default config isn't representative of how either
-system is actually run, and applying that literally would have
+But neither Kafka nor Redpanda are being tested "out of the box". A
+literal hands-off default config isn't representative of how either
+system actually performs, and applying that literally would have
 asymmetrically penalized Kafka, whose out-of-the-box heap and thread
-pools aren't sized to run at any real throughput at all (not "run more
-slowly" - it would fail to keep up or fall over). Concretely:
+pools aren't sized to run at any real throughput at all. More details
+one what is changed:
+
 
 - **Redpanda** runs `rpk redpanda mode production`
   (`ansible/deploy-redpanda.yaml`) - Redpanda's own standard production
-  startup profile (OS/NIC/CPU tuning), not the raw state it's in right
-  after `apt install`. `write_caching_default=true` is also set: by
+  startup profile (OS/NIC/CPU tuning). `write_caching_default=true` is also set: by
   default Redpanda fsyncs to disk before acking an `acks=all` produce,
-  where Kafka's `acks=all` doesn't fsync - write caching makes Redpanda
+  where Kafka's `acks=all` doesn't fsync. Write caching makes Redpanda
   ack the same way Kafka does.
 - **Kafka** runs with its JVM heap raised from Apache Kafka's own
   shipped default (~1GB) to 8GB, and `num.network.threads`,
@@ -43,51 +42,47 @@ slowly" - it would fail to keep up or fall over). Concretely:
   `message.max.bytes` raised above their shipped defaults
   (`ansible/templates/server.properties.j2`,
   `ansible/templates/kafka.service.j2`). Without this it doesn't run at
-  this throughput, period. It also gets its own normal production OS
+  this throughput. It also gets its own normal production OS
   tuning (swappiness, TCP buffers, disabled THP, NVMe scheduler) as the
   parity for Redpanda's `mode production` tuner.
-- A few other `server.properties` lines that look like deviations -
-  `log.retention.hours`, `log.segment.bytes`,
+- A few other `server.properties` lines that look like deviations
+  (`log.retention.hours`, `log.segment.bytes`,
   `offsets.topic.replication.factor`, the `transaction.state.log.*`
-  settings - are actually Apache Kafka's own real shipped defaults,
-  just stated explicitly rather than left implicit.
+  settings) are actually Kafka's own real shipped defaults
+  just stated explicitly.
 - Replication factor 3 and `min.insync.replicas=2` are applied
   identically on both sides (`driver/*.yaml`'s `topicConfig`, and
-  Kafka's broker-level defaults) for a symmetric durability posture,
-  not a performance choice for either one.
-
-If you want a strict default-vs-default comparison, or want to tune
-either side further for your own hardware or workload, that's exactly
-what this repo is a starting point for - just apply any change to both
-sides the same way, or say plainly in your own write-up if you don't.
+  Kafka's broker-level defaults) for symmetry.
 
 ## Example results
 
-Single run (3-broker clusters, `i4i.xlarge`, one cluster placement group
-per backend, one AZ - see `terraform/variables.tf`). Not statistically
-validated - see `docs/04-compare-results.md`.
+Averaged across every run captured in `results/` for the current
+deployment (3-broker clusters, `i4i.xlarge`, one cluster placement group
+per backend, one AZ - see `terraform/variables.tf`). See "Accumulating
+results across runs" below for how this average is kept current as more
+runs land, and `docs/04-compare-results.md` for how to read it.
 
 ```
 === steady-aggregate-throughput ===
 backend        runs  publish MB/s  consume MB/s  backlog max pub failed cons failed
-redpanda          1       102.449       204.899          869          0           0
-kafka-kraft       1       102.436       204.871          284          0           0
+redpanda          4       102.446       204.892          181          0           0
+kafka-kraft       4       102.443       204.886          406          0           0
 
 publish latency percentiles:
 backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
-redpanda              1.8        4.1        5.3        7.9       11.7
-kafka-kraft           1.4        1.9        2.1        3.8       17.1
+redpanda               1.0        1.4        1.5        1.7        2.3
+kafka-kraft            1.3        1.8        2.0        3.9       18.1
 
 end-to-end latency percentiles:
 backend            p50 ms     p90 ms     p95 ms     p99 ms   p99.9 ms
-redpanda              2.5        4.6        5.8        8.4       12.2
-kafka-kraft           2.1        2.8        3.0        4.6       17.8
+redpanda               1.7        2.2        2.4        2.7        3.5
+kafka-kraft            2.0        2.7        2.9        4.7       18.8
 
 publish p99 tail jitter (variability of p99 across the run's sampling
 windows, not the single aggregated p99 above - see docs/04-compare-results.md):
 backend         stdev ms   cov %   min ms   max ms  windows
-redpanda            0.65     8.1     7.42    13.25       90
-kafka-kraft         2.67    75.7     2.36    25.70       90
+redpanda             0.01     0.5     1.72     1.77      360
+kafka-kraft          3.41    94.2     2.36    31.14      360
 ```
 
 See "A note on tuning" above for exactly what each backend's

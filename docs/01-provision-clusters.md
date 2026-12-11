@@ -9,17 +9,17 @@ clients and either broker group are identical.
 `terraform/main.tf` provisions, by default:
 
 - 3 Redpanda brokers and 3 Kafka (KRaft) brokers, the same EC2 instance
-  type (`i4i.xlarge` - NVMe-backed, needed for both). Override with
+  type (`i4i.xlarge`; NVMe-backed, needed for both). Override with
   `-var broker_instance_type=...` (applies to both) or
   `-var kafka_broker_instance_type=...` (Kafka only, if you deliberately
   want to test asymmetric sizing).
 - 2 OMB client machines (`client[0]` doubles as the benchmark coordinator).
 - One shared VPC, one subnet, and one security group, all in a single AZ
-  (`-var az=...` to override) - full connectivity inside the VPC,
+  (`-var az=...` to override); full connectivity inside the VPC,
   SSH/admin open only from the machine running Terraform.
 - A cluster placement group per backend's brokers (not clients), for low
   inter-broker latency and symmetric noisy-neighbor exposure. Can fail
-  with `InsufficientInstanceCapacity` - retry, or pin a different AZ.
+  with `InsufficientInstanceCapacity`; retry, or pin a different AZ.
 
 Set `-var deploy_redpanda=false` or `-var deploy_kafka=false` to stand up
 only one backend (useful for isolating a provisioning problem to one side).
@@ -75,7 +75,7 @@ Both playbooks support an optional SASL/SCRAM admin user
 auth model. It's off by default so the quickstart needs no
 cert/credential setup. If you turn it on for Kafka: SCRAM credentials
 can't be set inline in a broker's JAAS config (that syntax is client-side
-only - SCRAM credentials are salted/hashed and must live in the metadata
+only; SCRAM credentials are salted/hashed and must live in the metadata
 store), so `deploy-kafka-kraft.yaml` provisions the admin user via
 `kafka-storage.sh format --add-scram` at bootstrap time instead.
 

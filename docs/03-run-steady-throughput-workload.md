@@ -2,7 +2,7 @@
 
 `workloads/steady-aggregate-throughput.yaml` is a conventional
 single-topic, high-rate shape (1 topic, 12 partitions, 1024B messages,
-100k msg/s target) - the kind of shape most published Redpanda-vs-Kafka
+100k msg/s target). It's the kind of shape most published Redpanda-vs-Kafka
 OMB results use, which makes it easy to sanity-check against other
 numbers for comparable hardware.
 
@@ -37,7 +37,7 @@ point on it:
   misleading.
 - Every percentile OMB records (`aggregatedPublishLatency*pct` and
   `aggregatedEndToEndLatency*pct` in the raw JSON) is itself computed from
-  a `t-digest`-style `*Quantiles` map (2000+ points per run) - `jq` can
+  a `t-digest`-style `*Quantiles` map (2000+ points per run); `jq` can
   pull any percentile summarize.py doesn't print:
   ```sh
   jq '.aggregatedEndToEndLatencyQuantiles | to_entries | min_by((.key|tonumber) - 90)' \
